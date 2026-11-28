@@ -1,0 +1,418 @@
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use clap::{Parser, Subcommand, ValueEnum};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use unicode_width::UnicodeWidthChar;
+
+macro_rules! choices {
+    ($name:ident { $first:ident $(, $item:ident)* }) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum $name { #[default] $first, $($item),* }
+    };
+}
+choices!(Mode {
+    Identity,
+    Rain,
+    Spectrum,
+    Dimension,
+    Inferno,
+    Hyperspace
+});
+choices!(Palette {
+    Acid,
+    Matrix,
+    Mono,
+    Amber,
+    Cyberpunk,
+    Purple,
+    Ice,
+    Rgb
+});
+choices!(Layout {
+    Auto,
+    Center,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight
+});
+choices!(AudioInput {
+    Auto,
+    Pipewire,
+    Pulse,
+    Loopback
+});
+choices!(SpectrumStyle {
+    Mirror,
+    Bars,
+    Radial
+});
+choices!(FrameRate {
+    Smooth,
+    Balanced,
+    Eco,
+    Adaptive
+});
+
+pub fn step<T: ValueEnum + Copy + PartialEq>(value: T, direction: isize) -> T {
+    let values = T::value_variants();
+    let index = values.iter().position(|entry| *entry == value).unwrap_or(0);
+    values[(index as isize + direction).rem_euclid(values.len() as isize) as usize]
+}
+
+impl FrameRate {
+    pub fn fps(self) -> u32 {
+        match self {
+            Self::Smooth | Self::Adaptive => 60,
+            Self::Balanced => 30,
+            Self::Eco => 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Identity {
+    pub text: String,
+    pub subtitle: String,
+    pub secondary: String,
+    pub layout: Layout,
+    pub visible: bool,
+    pub date: bool,
+}
+
+impl Default for Identity {
+    fn default() -> Self {
+        Self {
+            text: "NULL".into(),
+            subtitle: "AMBIENT SIGNAL".into(),
+            secondary: String::new(),
+            layout: Layout::Auto,
+            visible: true,
+            date: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub scene: Mode,
+    pub theme: Palette,
+    pub fps: FrameRate,
+    pub audio: bool,
+    pub sensitivity: u8,
+    pub audio_input: AudioInput,
+    pub loopback_device: String,
+    pub intensity: u8,
+    pub cycle: bool,
+    pub cycle_seconds: u16,
+    pub shuffle: bool,
+    pub hud: bool,
+    pub clock: bool,
+    pub mouse: bool,
+    pub exit_on_input: bool,
+    pub ascii: bool,
+    pub spectrum: SpectrumStyle,
+    pub identity: Identity,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            scene: Mode::Identity,
+            theme: Palette::Acid,
+            fps: FrameRate::Smooth,
+            audio: true,
+            sensitivity: 100,
+            audio_input: AudioInput::Auto,
+            loopback_device: String::new(),
+            intensity: 55,
+            cycle: false,
+            cycle_seconds: 45,
+            shuffle: false,
+            hud: false,
+            clock: true,
+            mouse: false,
+            exit_on_input: false,
+            ascii: false,
+            spectrum: SpectrumStyle::Mirror,
+            identity: Identity::default(),
+        }
+    }
+}
+
+pub const TEXT_LIMIT: usize = 72;
+
+pub fn safe_char(ch: char) -> bool {
+    !ch.is_control() && ch.width() == Some(1)
+}
+
+pub fn sanitize(text: &str) -> String {
+    text.chars()
+        .filter(|ch| safe_char(*ch))
+        .take(TEXT_LIMIT)
+        .collect()
+}
+
+impl Config {
+    fn normalized(mut self) -> Self {
+        self.identity.text = sanitize(&self.identity.text);
+        self.identity.subtitle = sanitize(&self.identity.subtitle);
+        self.identity.secondary = sanitize(&self.identity.secondary);
+        self.sensitivity = self.sensitivity.clamp(25, 250);
+        self.intensity = self.intensity.min(100);
+        self.cycle_seconds = self.cycle_seconds.clamp(5, 3600);
+        self
+    }
+}
+
+pub struct Store {
+    pub path: Option<PathBuf>,
+    pub warning: Option<String>,
+}
+
+impl Store {
+    pub fn load() -> (Self, Config) {
+        let path = env::var_os("NULL_CONFIG")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                ProjectDirs::from("", "", "null").map(|dir| dir.config_dir().join("config.toml"))
+            });
+        let (config, warning) = match path.as_deref() {
+            Some(path) => read(path),
+            None => (Config::default(), Some("No configuration directory".into())),
+        };
+        (Self { path, warning }, config)
+    }
+
+    pub fn save(&mut self, config: &Config) -> io::Result<()> {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| io::Error::other("No configuration directory"))?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let body = toml::to_string_pretty(config).map_err(io::Error::other)?;
+        let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+        pending.write_all(body.as_bytes())?;
+        pending.as_file().sync_all()?;
+
+        // Check the current file too, in case it was edited after startup.
+        match fs::read(path) {
+            Ok(bytes) if parse(&bytes).is_err() => {
+                let mut backup = tempfile::Builder::new()
+                    .prefix("config.invalid-")
+                    .suffix(".toml")
+                    .tempfile_in(parent)?;
+                backup.write_all(&bytes)?;
+                backup.as_file().sync_all()?;
+                backup.keep().map_err(|error| error.error)?;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        pending.persist(path).map_err(|error| error.error)?;
+        self.warning = None;
+        Ok(())
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<Config, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    toml::from_str::<Config>(text)
+        .map(Config::normalized)
+        .map_err(|e| e.to_string())
+}
+
+fn read(path: &Path) -> (Config, Option<String>) {
+    match fs::read(path) {
+        Ok(bytes) => match parse(&bytes) {
+            Ok(config) => (config, None),
+            Err(error) => (
+                Config::default(),
+                Some(format!(
+                    "Invalid configuration: {}",
+                    error.lines().next().unwrap_or("TOML error")
+                )),
+            ),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (Config::default(), None),
+        Err(error) => (
+            Config::default(),
+            Some(format!("Cannot read configuration: {error}")),
+        ),
+    }
+}
+
+#[derive(Parser)]
+#[command(version, about)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Launch>,
+    /// Override the identity title for this session.
+    #[arg(long, global = true)]
+    text: Option<String>,
+    /// Start with a random scene.
+    #[arg(long, global = true)]
+    pub shuffle: bool,
+    /// Limit rendering to 15 FPS.
+    #[arg(long, global = true, conflicts_with = "fps")]
+    eco: bool,
+    /// Select 15, 30, 60, or adaptive.
+    #[arg(long, global = true, value_parser = ["15", "30", "60", "adaptive"])]
+    fps: Option<String>,
+    #[arg(long, global = true, value_enum)]
+    theme: Option<Palette>,
+    /// Run without starting the audio backend.
+    #[arg(long, global = true)]
+    no_audio: bool,
+    /// Open the settings panel at startup.
+    #[arg(long, global = true)]
+    pub settings: bool,
+    /// Force ASCII glyphs and basic terminal colours.
+    #[arg(long, global = true)]
+    ascii: bool,
+}
+
+#[derive(Clone, Copy, Subcommand)]
+pub enum Launch {
+    Identity,
+    Rain,
+    Spectrum,
+    Dimension,
+    Inferno,
+    Hyperspace,
+    /// Print terminal, configuration and audio information.
+    Doctor,
+}
+
+impl Cli {
+    pub fn has_scene(&self) -> bool {
+        self.command.is_some() && !matches!(self.command, Some(Launch::Doctor))
+    }
+
+    pub fn apply(&self, mut config: Config) -> Config {
+        config.scene = match self.command {
+            Some(Launch::Identity) => Mode::Identity,
+            Some(Launch::Rain) => Mode::Rain,
+            Some(Launch::Spectrum) => Mode::Spectrum,
+            Some(Launch::Dimension) => Mode::Dimension,
+            Some(Launch::Inferno) => Mode::Inferno,
+            Some(Launch::Hyperspace) => Mode::Hyperspace,
+            _ => config.scene,
+        };
+        if let Some(text) = &self.text {
+            config.identity.text = sanitize(text);
+        }
+        if let Some(theme) = self.theme {
+            config.theme = theme;
+        }
+        config.audio &= !self.no_audio;
+        config.ascii |= self.ascii;
+        if self.eco {
+            config.fps = FrameRate::Eco;
+        }
+        if let Some(fps) = self.fps.as_deref() {
+            config.fps = match fps {
+                "15" => FrameRate::Eco,
+                "30" => FrameRate::Balanced,
+                "adaptive" => FrameRate::Adaptive,
+                _ => FrameRate::Smooth,
+            };
+        }
+        config
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_configuration_is_normalized() {
+        let config =
+            parse(b"theme = 'purple'\nintensity = 200\n[identity]\ntext = 'Station 7'").unwrap();
+        assert_eq!(config.theme, Palette::Purple);
+        assert_eq!(config.intensity, 100);
+        assert_eq!(config.scene, Mode::Identity);
+        assert_eq!(config.identity.text, "Station 7");
+        assert!(config.identity.visible);
+        assert_eq!(sanitize("A\u{1b}[31m\n\u{202e}B"), "A[31mB");
+    }
+
+    #[test]
+    fn save_preserves_malformed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let broken = b"broken = [\n\xff";
+        fs::write(&path, broken).unwrap();
+        let mut store = Store {
+            path: Some(path.clone()),
+            warning: None,
+        };
+        let config = Config::default();
+        store.save(&config).unwrap();
+        assert_eq!(read(&path), (config, None));
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.invalid-")
+            })
+            .unwrap();
+        assert_eq!(fs::read(backup.path()).unwrap(), broken);
+    }
+
+    #[test]
+    fn cli_overrides_apply_to_session() {
+        let cli = Cli::try_parse_from([
+            "null",
+            "rain",
+            "--text",
+            "SIGNAL",
+            "--theme",
+            "purple",
+            "--fps",
+            "30",
+            "--no-audio",
+        ])
+        .unwrap();
+        let saved = Config::default();
+        let session = cli.apply(saved.clone());
+        assert_eq!(
+            (session.scene, session.theme, session.fps, session.audio),
+            (Mode::Rain, Palette::Purple, FrameRate::Balanced, false)
+        );
+        assert_eq!(session.identity.text, "SIGNAL");
+        assert_eq!(saved, Config::default());
+    }
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Identity => "Identity",
+            Self::Rain => "Rain",
+            Self::Spectrum => "Spectrum",
+            Self::Dimension => "Dimension",
+            Self::Inferno => "Inferno",
+            Self::Hyperspace => "Hyperspace",
+        }
+    }
+}
