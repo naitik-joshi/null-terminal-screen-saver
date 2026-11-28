@@ -1,0 +1,18 @@
+name: Build release artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version from Cargo.toml, for example v0.1.0"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_version: ${{ inputs.version }}
