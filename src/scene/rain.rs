@@ -35,7 +35,7 @@ impl Rain {
                 -self.rng.unit() * height as f32 * 0.6
             },
             speed: (4.0 + self.rng.unit() * 15.0) * depth,
-            length: (3 + (height as f32 * (0.12 + self.rng.unit() * 0.52) * depth) as i32).min(38),
+            length: (3 + (height as f32 * (0.12 + self.rng.unit() * 0.52) * depth) as i32).min(25),
             depth,
             code: self.rng.next(),
         }

@@ -26,9 +26,14 @@ impl Inferno {
     }
 
     pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
-        let w = ((f.w + 1) / 2).max(3) as usize;
-        let h = (f.h * 4 / 5).clamp(3, 46) as usize;
+        // Keep the flame bed centered and its visible area bounded in fullscreen.
+        let width = f.w.min(126);
+        let origin = (f.w - width) / 2;
+        let w = ((width + 1) / 2).max(3) as usize;
+        let max_height = (2_700 / width).clamp(16, 34);
+        let h = (f.h * 4 / 5).clamp(3, max_height) as usize;
         let baseline = (f.h - 2).max(0);
+        let pointer = ctx.mouse.map(|(x, y)| (x - origin, y));
         let intensity = f32::from(ctx.config.intensity) * 0.01;
         if (self.w, self.h) != (w, h) {
             (self.w, self.h) = (w, h);
@@ -43,13 +48,14 @@ impl Inferno {
                     intensity,
                     baseline,
                     ctx.time - (22 - warm) as f32 * 0.033,
+                    pointer,
                 );
             }
         }
 
         self.remainder += ctx.dt;
         while self.remainder >= 1.0 / 30.0 {
-            self.step(ctx, intensity, baseline, ctx.time - self.remainder);
+            self.step(ctx, intensity, baseline, ctx.time - self.remainder, pointer);
             self.remainder -= 1.0 / 30.0;
         }
 
@@ -65,6 +71,9 @@ impl Inferno {
                 let center = self.heat[row * w + col];
                 let right = self.heat[row * w + (col + 1).min(w - 1)];
                 for (offset, heat) in [center, (center + right) * 0.5].into_iter().enumerate() {
+                    if (col * 2 + offset) as i32 >= width {
+                        break;
+                    }
                     let index = (heat.clamp(0.0, 1.0) * scale) as usize;
                     if index < 1 {
                         continue;
@@ -79,7 +88,7 @@ impl Inferno {
                         _ => 0,
                     };
                     f.put(
-                        (col * 2 + offset) as i32,
+                        origin + (col * 2 + offset) as i32,
                         y,
                         ramp[index] as char,
                         shade(lane, tone),
@@ -89,7 +98,14 @@ impl Inferno {
         }
     }
 
-    fn step(&mut self, ctx: &SceneFrame<'_>, intensity: f32, baseline: i32, time: f32) {
+    fn step(
+        &mut self,
+        ctx: &SceneFrame<'_>,
+        intensity: f32,
+        baseline: i32,
+        time: f32,
+        mouse: Option<(i32, i32)>,
+    ) {
         let w = self.w;
         let h = self.h;
         let bass = ctx.audio.bass;
@@ -124,7 +140,7 @@ impl Inferno {
                     + (self.heat[below + shifted.saturating_sub(1)]
                         + self.heat[below + (shifted + 1).min(w - 1)])
                         * 0.125;
-                let pointer = ctx.mouse.map_or(0.0, |(px, py)| {
+                let pointer = mouse.map_or(0.0, |(px, py)| {
                     let distance = (x as i32 * 2 - px).abs() + (y - py).abs() * 3;
                     (1.0 - distance as f32 / 11.0).max(0.0) * 0.15
                 });

@@ -128,6 +128,7 @@ impl Frame {
 pub struct Terminal {
     output: Output,
     wanted_mouse: bool,
+    used_mouse: bool,
     sent_mouse: Option<bool>,
     paste: bool,
     #[cfg(windows)]
@@ -143,6 +144,7 @@ impl Terminal {
         let session = Self {
             output,
             wanted_mouse: false,
+            used_mouse: false,
             sent_mouse: Some(false),
             paste: env::var("TERM").as_deref() != Ok("dumb"),
             #[cfg(windows)]
@@ -169,6 +171,7 @@ impl Terminal {
         if self.sent_mouse != Some(self.wanted_mouse) {
             if self.wanted_mouse {
                 append_ansi(bytes, EnableMouseCapture);
+                self.used_mouse = true;
             } else {
                 append_ansi(bytes, DisableMouseCapture);
             }
@@ -185,7 +188,9 @@ impl Drop for Terminal {
         if sync_supported() {
             append_ansi(&mut restore, EndSynchronizedUpdate);
         }
-        append_ansi(&mut restore, DisableMouseCapture);
+        if self.used_mouse {
+            append_ansi(&mut restore, DisableMouseCapture);
+        }
         if self.paste {
             append_ansi(&mut restore, DisableBracketedPaste);
         }

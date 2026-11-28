@@ -42,7 +42,7 @@ impl Hyperspace {
         let intensity = f32::from(ctx.config.intensity) * 0.01;
         let count =
             ((f.w * f.h) as f32 * (0.052 + 0.061 * intensity + ctx.audio.beat * 0.048)) as usize;
-        let count = count.clamp(12, 370);
+        let count = count.clamp(12, 210);
         while self.stars.len() < count {
             let new = self.scatter(false);
             self.stars.push(new);
@@ -88,7 +88,7 @@ impl Hyperspace {
             let (tail_x, tail_y) = project(star.z + trail);
             let dx = x - tail_x;
             let dy = y - tail_y;
-            let steps = (dx.abs().max(dy.abs()).round() as i32).min(9);
+            let steps = (dx.abs().max(dy.abs()).round() as i32).min(6);
             let depth = (1.0 - star.z / 2.8).max(0.0);
             let bright = depth * 0.50 + star.shine * 0.25 + ctx.audio.treble * 0.19 + 0.12;
             let lane = if ctx.config.theme == Palette::Rgb {

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -143,10 +144,8 @@ def check_settings(binary, env, path):
 
 
 def check_audio(binary, env, work, config):
-    (work / "cava").write_text(f"#!{sys.executable}\n" + """import os, pathlib, sys, time
-if sys.argv[1:] == ["-v"]:
-    print("cava 1.0.0")
-    raise SystemExit
+    driver = work / "cava-fixture.py"
+    driver.write_text("""import os, pathlib, sys, time
 cfg = pathlib.Path(sys.argv[2])
 ini = cfg.read_text()
 assert "raw_target = /dev/stdout" in ini
@@ -160,7 +159,13 @@ while True:
     print(gain * 32, flush=True)
     time.sleep(1 / 30)
 """)
-    (work / "cava").chmod(0o700)
+    cava = work / "cava"
+    cava.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = -v ]; then printf 'cava 1.0.0\\n'; exit; fi\n"
+        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(driver))} \"$@\"\n"
+    )
+    cava.chmod(0o700)
     config.write_text("hud = true\n")
     children = work / "child-processes"
     fixture_env = dict(env, PATH=f"{work}{os.pathsep}{env['PATH']}", NULL_TEST_CHILDREN=str(children))
