@@ -423,7 +423,6 @@ pub struct Renderer {
     offset: usize,
     recover: bool,
     origin: (u16, u16),
-    next_output: Instant,
     bytes_per_second: u64,
     credit: f64,
     credit_at: Instant,
@@ -440,7 +439,6 @@ impl Renderer {
             offset: 0,
             recover: false,
             origin: viewport_origin(w, h),
-            next_output: Instant::now(),
             bytes_per_second: output_budget(w, h),
             credit: OUTPUT_BURST,
             credit_at: Instant::now(),
@@ -469,24 +467,17 @@ impl Renderer {
         self.invalid = true;
     }
 
-    pub fn ready(
-        &mut self,
-        terminal: &Terminal,
-        now: Instant,
-        immediate: bool,
-    ) -> io::Result<bool> {
+    pub fn ready(&mut self, terminal: &Terminal, now: Instant) -> io::Result<bool> {
         self.pump(terminal, now)?;
-        Ok(self.offset == self.bytes.len() && (immediate || now >= self.next_output))
+        Ok(self.offset == self.bytes.len())
     }
 
-    pub fn deadline(&self, draw: Instant, now: Instant, immediate: bool) -> Instant {
+    pub fn deadline(&self, draw: Instant, now: Instant) -> Instant {
         if self.offset < self.bytes.len() {
             let retry = now + RETRY;
             if draw <= now { retry } else { draw.min(retry) }
-        } else if immediate {
-            draw
         } else {
-            draw.max(self.next_output)
+            draw
         }
     }
 
@@ -502,9 +493,17 @@ impl Renderer {
         if count < remaining.min(1024) {
             return Ok(());
         }
-        let written = terminal
-            .output
-            .write(&self.bytes[self.offset..self.offset + count])?;
+        let end = self.offset + count;
+        #[cfg(windows)]
+        let end = {
+            // Windows console writes accept whole UTF-8 characters.
+            let mut end = end;
+            while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
+                end -= 1;
+            }
+            end
+        };
+        let written = terminal.output.write(&self.bytes[self.offset..end])?;
         self.offset += written;
         self.credit -= written as f64;
         Ok(())
@@ -530,10 +529,6 @@ impl Renderer {
         self.encode(frame, colors);
         self.offset = 0;
         let bytes = self.bytes.len();
-        if bytes > 0 {
-            let cost = Duration::from_nanos(bytes as u64 * 1_000_000_000 / self.bytes_per_second);
-            self.next_output = now + cost;
-        }
         self.pump(terminal, now)?;
         Ok(bytes)
     }

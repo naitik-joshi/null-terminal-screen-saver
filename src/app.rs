@@ -52,7 +52,8 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut frame = Frame::new(w, h);
     let mut outgoing = Frame::new(w, h);
     let mut renderer = Renderer::new(w, h);
-    let mut colors = Colors::new(config.theme, ColorMode::detect(config.ascii));
+    let mut color_mode = ColorMode::detect(config.ascii).at_size(w, h);
+    let mut colors = Colors::new(config.theme, color_mode);
     let mut scenes = Scenes::new(seed);
     let mut typography = Typography::default();
     let mut capture = Audio::default();
@@ -95,6 +96,11 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 frame.resize(w, h);
                 outgoing.resize(w, h);
                 renderer.resize(w, h);
+                let mode = ColorMode::detect(config.ascii).at_size(w, h);
+                if mode != color_mode {
+                    color_mode = mode;
+                    colors = Colors::new(config.theme, color_mode);
+                }
             }
             transition = 1.0;
             dirty = true;
@@ -110,7 +116,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             dirty = true;
         }
         if resizing.is_none()
-            && renderer.ready(&screen, now, dirty)?
+            && renderer.ready(&screen, now)?
             && (dirty || (playing && now >= next))
         {
             let scheduled = playing && now >= next;
@@ -219,7 +225,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         } else {
             now + Duration::from_secs(30)
         };
-        let mut deadline = renderer.deadline(draw, now, dirty);
+        let mut deadline = renderer.deadline(draw, now);
         if show_time {
             deadline = deadline.min(clock.due);
         }
@@ -351,7 +357,8 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                     }
                 }
                 if old.theme != config.theme || old.ascii != config.ascii {
-                    colors = Colors::new(config.theme, ColorMode::detect(config.ascii));
+                    color_mode = ColorMode::detect(config.ascii).at_size(w, h);
+                    colors = Colors::new(config.theme, color_mode);
                     renderer.invalidate();
                     transition = 1.0;
                 }
@@ -391,12 +398,10 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                         ((0..frame.w).contains(&x) && (0..frame.h).contains(&y)).then_some((x, y));
                 }
             }
-            Event::Resize(width, height) => {
-                if (width, height) != (w, h) || resizing.is_some() {
-                    renderer.cancel_pending();
-                    resizing = Some((width, height, Instant::now() + Duration::from_millis(45)));
-                    mouse = None;
-                }
+            Event::Resize(width, height) if (width, height) != (w, h) || resizing.is_some() => {
+                renderer.cancel_pending();
+                resizing = Some((width, height, Instant::now() + Duration::from_millis(45)));
+                mouse = None;
             }
             _ => {}
         }

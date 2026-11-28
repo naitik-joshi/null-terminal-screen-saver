@@ -27,7 +27,7 @@ impl Inferno {
 
     pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
         let w = ((f.w + 1) / 2).max(3) as usize;
-        let h = (f.h * 4 / 5).clamp(3, 115) as usize;
+        let h = (f.h * 4 / 5).clamp(3, 46) as usize;
         let baseline = (f.h - 2).max(0);
         let intensity = f32::from(ctx.config.intensity) * 0.01;
         if (self.w, self.h) != (w, h) {
@@ -60,6 +60,7 @@ impl Inferno {
             if y < 0 {
                 continue;
             }
+            let tone = 0.86 - row as f32 / h as f32 * 0.52;
             for col in 0..w {
                 let center = self.heat[row * w + col];
                 let right = self.heat[row * w + (col + 1).min(w - 1)];
@@ -81,7 +82,7 @@ impl Inferno {
                         (col * 2 + offset) as i32,
                         y,
                         ramp[index] as char,
-                        shade(lane, heat * 1.02 + 0.10),
+                        shade(lane, tone),
                     );
                 }
             }

@@ -65,6 +65,9 @@ impl Rain {
         } else {
             0.52 + intensity * 0.5
         };
+        // Tall grids already produce longer trails. Thin the streams before flooding the PTY.
+        let coverage = (5_200.0 / (f.w * f.h) as f32).min(1.0).powf(0.87);
+        let density = density * coverage;
         let speed = 0.64 + intensity * 0.85 + ctx.audio.bass * 0.64;
         let flicker = (ctx.time * 8.0) as u32;
         let glyphs = b"01+.:/<>[]{}*#=XA37";
@@ -77,7 +80,7 @@ impl Rain {
             }
             let stream = &self.streams[index];
             let gate = (hash(stream.x as u32) & 255) as f32 / 255.0;
-            if gate > density + ctx.audio.energy * 0.2 {
+            if gate > density + ctx.audio.energy * 0.2 * coverage {
                 continue;
             }
             let head = stream.head.floor() as i32;

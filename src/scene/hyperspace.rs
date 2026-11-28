@@ -41,8 +41,8 @@ impl Hyperspace {
     pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
         let intensity = f32::from(ctx.config.intensity) * 0.01;
         let count =
-            ((f.w * f.h) as f32 * (0.065 + 0.077 * intensity + ctx.audio.beat * 0.05)) as usize;
-        let count = count.clamp(12, 770);
+            ((f.w * f.h) as f32 * (0.052 + 0.061 * intensity + ctx.audio.beat * 0.048)) as usize;
+        let count = count.clamp(12, 370);
         while self.stars.len() < count {
             let new = self.scatter(false);
             self.stars.push(new);
