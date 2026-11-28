@@ -1,15 +1,15 @@
 use std::{
-    env,
+    env, fmt,
     io::{self, Stdout, Write},
     panic,
 };
 
 use crossterm::{
-    QueueableCommand,
+    Command,
     cursor::{Hide, MoveTo, Show},
     event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
     execute,
-    style::{Color, ResetColor, SetBackgroundColor, SetForegroundColor},
+    style::ResetColor,
     terminal::{
         self, BeginSynchronizedUpdate, Clear, ClearType, DisableLineWrap, EnableLineWrap,
         EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
@@ -50,7 +50,7 @@ impl Frame {
     }
 
     pub fn resize(&mut self, w: u16, h: u16) {
-        self.w = i32::from(w.clamp(1, 512));
+        self.w = i32::from(w.clamp(1, MAX_COLUMNS as u16));
         self.h = i32::from(h.clamp(1, 256));
         self.cells.resize((self.w * self.h) as usize, BLANK);
         self.clear();
@@ -133,10 +133,14 @@ pub struct Terminal {
     wrap: bool,
     alt: bool,
     paste: bool,
+    #[cfg(windows)]
+    _output_mode: OutputMode,
 }
 
 impl Terminal {
     pub fn enter() -> io::Result<Self> {
+        #[cfg(windows)]
+        let output_mode = OutputMode::enable()?;
         terminal::enable_raw_mode()?;
         let mut session = Self {
             out: io::stdout(),
@@ -144,6 +148,8 @@ impl Terminal {
             wrap: false,
             alt: false,
             paste: false,
+            #[cfg(windows)]
+            _output_mode: output_mode,
         };
         session.alt = true;
         execute!(session.out, EnterAlternateScreen, Hide)?;
@@ -185,6 +191,53 @@ impl Drop for Terminal {
     }
 }
 
+#[cfg(windows)]
+struct OutputMode(Option<(crossterm_winapi::ConsoleMode, u32)>);
+
+#[cfg(windows)]
+impl OutputMode {
+    fn enable() -> io::Result<Self> {
+        use crossterm_winapi::{ConsoleMode, Handle};
+        let previous = Handle::current_out_handle().ok().and_then(|handle| {
+            let mode = ConsoleMode::from(handle);
+            let bits = mode.mode().ok()?;
+            Some((mode, bits))
+        });
+        let guard = Self(previous);
+        if crossterm::ansi_support::supports_ansi() {
+            Ok(guard)
+        } else {
+            Err(io::Error::other(
+                "this animation needs a VT-compatible console such as Windows Terminal",
+            ))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OutputMode {
+    fn drop(&mut self) {
+        if let Some((mode, bits)) = &self.0 {
+            let _ = mode.set_mode(*bits);
+        }
+    }
+}
+
+struct AnsiBytes<'a>(&'a mut Vec<u8>);
+
+impl fmt::Write for AnsiBytes<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+}
+
+fn append_ansi(bytes: &mut Vec<u8>, command: impl Command) {
+    command
+        .write_ansi(&mut AnsiBytes(bytes))
+        .expect("encoding into a byte buffer");
+}
+
 pub fn run_safely(run: impl FnOnce() -> io::Result<()> + panic::UnwindSafe) -> io::Result<()> {
     // Let destructors restore the terminal before printing any panic message.
     let hook = panic::take_hook();
@@ -213,11 +266,14 @@ pub fn sync_supported() -> bool {
             || term == "xterm-kitty")
 }
 
+const MAX_COLUMNS: usize = 512;
+
 pub struct Renderer {
     previous: Frame,
     bytes: Vec<u8>,
     invalid: bool,
     sync: bool,
+    last_ink: u8,
 }
 
 impl Renderer {
@@ -227,6 +283,7 @@ impl Renderer {
             bytes: Vec::with_capacity(32 * 1024),
             invalid: true,
             sync: sync_supported(),
+            last_ink: INK,
         }
     }
 
@@ -244,20 +301,33 @@ impl Renderer {
         terminal: &mut Terminal,
         frame: &Frame,
         colors: &Colors,
-    ) -> io::Result<()> {
+    ) -> io::Result<usize> {
+        self.encode(frame, colors);
+        if !self.bytes.is_empty() {
+            let mut out = terminal.out.lock();
+            // A partial write could leave a synchronized terminal waiting for its end marker.
+            let sent = out.write_all(&self.bytes).and_then(|()| out.flush());
+            if sent.is_err() && self.sync {
+                let _ = execute!(out, EndSynchronizedUpdate);
+            }
+            sent?;
+        }
+        Ok(self.bytes.len())
+    }
+
+    fn encode(&mut self, frame: &Frame, colors: &Colors) {
         self.bytes.clear();
         if self.sync {
-            self.bytes.queue(BeginSynchronizedUpdate)?;
+            append_ansi(&mut self.bytes, BeginSynchronizedUpdate);
         }
         let start = self.bytes.len();
         let invalidate = self.invalid;
-        let mut last_ink = Color::Reset;
         if invalidate {
-            self.bytes
-                .queue(SetBackgroundColor(colors.background))?
-                .queue(Clear(ClearType::All))?;
+            self.last_ink = INK;
+            self.bytes.extend_from_slice(&colors.background);
+            append_ansi(&mut self.bytes, Clear(ClearType::All));
         }
-
+        let mut dirty = [false; MAX_COLUMNS];
         let w = frame.w as usize;
         for (y, (next, prev)) in frame
             .cells
@@ -268,12 +338,14 @@ impl Renderer {
             let mut first = w;
             let mut end = 0;
             let mut changed = 0;
-            for x in 0..w {
-                if if invalidate {
-                    next[x] != BLANK
+            for (x, (cell, old)) in next.iter().zip(prev).enumerate() {
+                dirty[x] = if invalidate {
+                    *cell != BLANK
                 } else {
-                    next[x] != prev[x]
-                } {
+                    cell.glyph != old.glyph
+                        || (cell.ink != old.ink && colors.key(cell.ink) != colors.key(old.ink))
+                };
+                if dirty[x] {
                     first = first.min(x);
                     end = x + 1;
                     changed += 1;
@@ -285,66 +357,46 @@ impl Renderer {
             let bulk = changed * 4 >= (end - first) * 3;
             let mut x = first;
             while x < end {
-                self.bytes.queue(MoveTo(x as u16, y as u16))?;
+                append_ansi(&mut self.bytes, MoveTo(x as u16, y as u16));
                 loop {
                     let cell = next[x];
                     if cell.ink != INK {
-                        let color = colors.get(cell.ink);
-                        if color != last_ink {
-                            self.bytes.queue(SetForegroundColor(color))?;
-                            last_ink = color;
+                        let color = colors.key(cell.ink);
+                        if color != self.last_ink {
+                            self.bytes.extend_from_slice(colors.foreground(color));
+                            self.last_ink = color;
                         }
                     }
-                    let mut utf8 = [0; 4];
-                    self.bytes
-                        .extend_from_slice(cell.glyph.encode_utf8(&mut utf8).as_bytes());
+                    if cell.glyph.is_ascii() {
+                        self.bytes.push(cell.glyph as u8);
+                    } else {
+                        self.bytes
+                            .extend_from_slice(cell.glyph.encode_utf8(&mut [0; 4]).as_bytes());
+                    }
                     x += 1;
                     if x == end {
                         break;
                     }
-                    if !bulk {
-                        // Writing a short unchanged gap is cheaper than another cursor move.
-                        let resume = (x..(x + 3).min(end)).any(|i| {
-                            if invalidate {
-                                next[i] != BLANK
-                            } else {
-                                next[i] != prev[i]
-                            }
-                        });
-                        if !resume {
-                            while x < end
-                                && (if invalidate {
-                                    next[x] == BLANK
-                                } else {
-                                    next[x] == prev[x]
-                                })
-                            {
-                                x += 1;
-                            }
-                            break;
-                        }
+                    if !bulk && !dirty[x..(x + 3).min(end)].contains(&true) {
+                        // A short, unchanged gap is cheaper than another cursor move.
+                        x += dirty[x..end]
+                            .iter()
+                            .position(|&changed| changed)
+                            .unwrap_or(end - x);
+                        break;
                     }
                 }
             }
         }
         if self.sync {
             if self.bytes.len() == start {
-                return Ok(());
+                self.bytes.clear();
+            } else {
+                append_ansi(&mut self.bytes, EndSynchronizedUpdate);
             }
-            self.bytes.queue(EndSynchronizedUpdate)?;
-        }
-        if !self.bytes.is_empty() {
-            let mut out = terminal.out.lock();
-            // A partial write could leave a synchronized terminal waiting for its end marker.
-            let sent = out.write_all(&self.bytes).and_then(|()| out.flush());
-            if sent.is_err() && self.sync {
-                let _ = execute!(out, EndSynchronizedUpdate);
-            }
-            sent?;
         }
         self.previous.copy_from(frame);
         self.invalid = false;
-        Ok(())
     }
 }
 
@@ -366,6 +418,24 @@ mod tests {
         frame.resize(512, 0);
         assert_eq!(frame.cells.len(), 512);
         assert!(frame.cells.iter().all(|cell| *cell == BLANK));
+    }
+
+    #[test]
+    fn renderer_writes_changes_and_erases_removed_cells() {
+        use crate::{config::Palette, theme::ColorMode};
+        let colors = Colors::new(Palette::Acid, ColorMode::Basic);
+        let mut renderer = Renderer::new(20, 5);
+        renderer.sync = false;
+        let mut frame = Frame::new(20, 5);
+        frame.put(0, 0, 'a', shade(0, 0.00));
+        renderer.encode(&frame, &colors);
+        assert!(renderer.bytes.ends_with(b"a"));
+        frame.put(0, 0, 'a', shade(0, 0.10));
+        renderer.encode(&frame, &colors);
+        assert!(renderer.bytes.is_empty());
+        frame.clear();
+        renderer.encode(&frame, &colors);
+        assert_eq!(renderer.bytes, b"\x1b[1;1H ");
     }
 
     #[test]

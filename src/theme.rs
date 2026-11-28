@@ -1,4 +1,4 @@
-use std::env;
+use std::{env, io::Write as _};
 
 use crossterm::style::Color;
 
@@ -14,13 +14,16 @@ pub enum ColorMode {
     TrueColor,
     Indexed,
     Basic,
+    Plain,
 }
 
 impl ColorMode {
     pub fn detect(ascii: bool) -> Self {
         let term = env::var("TERM").unwrap_or_default();
         let color = env::var("COLORTERM").unwrap_or_default();
-        if ascii || term == "dumb" {
+        if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) || term == "dumb" {
+            Self::Plain
+        } else if ascii {
             Self::Basic
         } else if matches!(color.as_str(), "truecolor" | "24bit")
             || env::var_os("WT_SESSION").is_some()
@@ -38,10 +41,10 @@ impl ColorMode {
 type Rgb = (u8, u8, u8);
 const DARK: Rgb = (7, 10, 14);
 
-#[derive(Clone)]
 pub struct Colors {
-    entries: [Color; LEVELS + 1],
-    pub background: Color,
+    keys: [u8; LEVELS + 1],
+    foreground: [Vec<u8>; LEVELS + 1],
+    pub background: Vec<u8>,
 }
 
 pub fn shade(lane: usize, light: f32) -> u8 {
@@ -202,13 +205,15 @@ impl Colors {
             },
             ColorMode::Indexed => Color::AnsiValue(nearest(DARK)),
             ColorMode::Basic => Color::Black,
+            ColorMode::Plain => Color::Reset,
         };
         let mut entries = [Color::Reset; LEVELS + 1];
         for (lane, tone) in tones.into_iter().enumerate() {
             for level in 0..RAMP {
                 let mix = (level as f32 + 1.5) / (RAMP as f32 + 0.5);
+                let mix = mix.powf(1.25);
                 let channel = |dark: u8, bright: u8| {
-                    (dark as f32 + (bright as f32 - dark as f32) * mix.powf(1.25)).round() as u8
+                    (dark as f32 + (bright as f32 - dark as f32) * mix).round() as u8
                 };
                 let (r, g, b) = (
                     channel(DARK.0, tone.0),
@@ -221,18 +226,75 @@ impl Colors {
                     ColorMode::Basic if level < 4 => Color::DarkGrey,
                     ColorMode::Basic if level < 8 => dim(basic[lane]),
                     ColorMode::Basic => basic[lane],
+                    ColorMode::Plain => Color::Reset,
                 };
             }
         }
+        let keys = std::array::from_fn(|index| {
+            entries
+                .iter()
+                .position(|&color| color == entries[index])
+                .unwrap_or(index) as u8
+        });
+        let foreground = std::array::from_fn(|index| {
+            if keys[index] as usize == index {
+                sgr(entries[index], false)
+            } else {
+                Vec::new()
+            }
+        });
         Self {
-            entries,
-            background,
+            keys,
+            foreground,
+            background: sgr(background, true),
         }
     }
 
-    pub fn get(&self, key: u8) -> Color {
-        self.entries[key as usize]
+    pub fn key(&self, id: u8) -> u8 {
+        self.keys[id as usize]
     }
+
+    pub fn foreground(&self, key: u8) -> &[u8] {
+        &self.foreground[key as usize]
+    }
+}
+
+fn sgr(color: Color, background: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let channel = if background { 48 } else { 38 };
+    match color {
+        Color::Reset => {}
+        Color::Rgb { r, g, b } => {
+            let _ = write!(bytes, "\x1b[{channel};2;{r};{g};{b}m");
+        }
+        Color::AnsiValue(index) => {
+            let _ = write!(bytes, "\x1b[{channel};5;{index}m");
+        }
+        color => {
+            // SGR 30–37 and 90–97 also work on terminals without indexed colour.
+            let code = match color {
+                Color::Black => 30,
+                Color::DarkRed => 31,
+                Color::DarkGreen => 32,
+                Color::DarkYellow => 33,
+                Color::DarkBlue => 34,
+                Color::DarkMagenta => 35,
+                Color::DarkCyan => 36,
+                Color::Grey => 37,
+                Color::DarkGrey => 90,
+                Color::Red => 91,
+                Color::Green => 92,
+                Color::Yellow => 93,
+                Color::Blue => 94,
+                Color::Magenta => 95,
+                Color::Cyan => 96,
+                Color::White => 97,
+                _ => unreachable!("extended colors handled above"),
+            } + if background { 10 } else { 0 };
+            let _ = write!(bytes, "\x1b[{code}m");
+        }
+    }
+    bytes
 }
 
 fn dim(color: Color) -> Color {
@@ -266,4 +328,20 @@ fn nearest(rgb: Rgb) -> u8 {
         best = best.min((distance(color), i));
     }
     best.1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_sequences_use_basic_ansi_codes() {
+        let basic = Colors::new(Palette::Acid, ColorMode::Basic);
+        assert_eq!(basic.background, b"\x1b[40m");
+        assert_eq!(basic.foreground(basic.key(shade(0, 1.0))), b"\x1b[93m");
+        assert_eq!(basic.key(shade(0, 0.0)), basic.key(shade(3, 0.1)));
+        let plain = Colors::new(Palette::Acid, ColorMode::Plain);
+        assert!(plain.background.is_empty());
+        assert!(plain.foreground(plain.key(shade(0, 1.0))).is_empty());
+    }
 }

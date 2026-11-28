@@ -14,6 +14,7 @@ use crate::{
     audio::Audio,
     config::{Cli, Config, FrameRate, Mode, Store, step},
     identity::Typography,
+    metrics::FrameReport,
     scene::{Rng, SceneFrame, Scenes},
     settings::{Settings, SettingsAction},
     terminal::{Frame, Renderer, Terminal},
@@ -55,7 +56,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut scenes = Scenes::new(seed);
     let mut typography = Typography::default();
     let mut capture = Audio::default();
-    capture.configure(&config);
+    capture.configure(&config, true);
 
     let mut mouse = None;
     let mut time = 0.0;
@@ -76,6 +77,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut hud_key = None;
     let mut pacing = Pacing::new(config.fps, last);
     let mut notice = Notice::new(last, store.warning.as_deref());
+    let mut report = FrameReport::from_env();
 
     loop {
         #[cfg(unix)]
@@ -177,9 +179,13 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             if let Some(panel) = &mut settings {
                 panel.draw(&mut frame, &config);
             }
-            renderer.draw(&mut screen, &frame, &colors)?;
+            let bytes = renderer.draw(&mut screen, &frame, &colors)?;
             if scheduled {
-                let adapted = pacing.frame(now, now.elapsed());
+                let work = now.elapsed();
+                if let Some(report) = &mut report {
+                    report.record(now, work, bytes);
+                }
+                let adapted = pacing.frame(now, work);
                 next = if adapted || now.saturating_duration_since(next) > period {
                     now + pacing.period()
                 } else {
@@ -332,7 +338,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                     pacing = Pacing::new(config.fps, now);
                     next = now;
                 }
-                capture.configure(&config);
+                capture.configure(&config, !paused && !help);
                 screen.mouse(config.mouse || config.exit_on_input && settings.is_none());
                 if !config.mouse {
                     mouse = None;
@@ -369,6 +375,11 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             }
             _ => {}
         }
+    }
+    drop(screen);
+    drop(capture);
+    if let Some(report) = report {
+        report.write()?;
     }
     Ok(())
 }

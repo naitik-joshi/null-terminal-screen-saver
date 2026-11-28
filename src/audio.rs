@@ -285,7 +285,7 @@ fn version(path: &Path, cancelled: impl Fn() -> bool) -> Option<String> {
         .stdout(output.try_clone().ok()?)
         .spawn()
         .ok()?;
-    let until = Instant::now() + Duration::from_millis(800);
+    let until = Instant::now() + Duration::from_millis(1250);
     let success = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
@@ -420,8 +420,8 @@ pub struct Audio {
 }
 
 impl Audio {
-    pub fn configure(&mut self, config: &Config) {
-        let wanted = Capture::from(config);
+    pub fn configure(&mut self, config: &Config, playing: bool) {
+        let wanted = if playing { Capture::from(config) } else { None };
         if self.wanted == wanted {
             return;
         }
@@ -442,10 +442,14 @@ impl Audio {
     }
 
     pub fn sample(&mut self, dt: f32, sensitivity: u8) -> (Signal, &'static str) {
+        let enabled = self.wanted.is_some();
+        if !enabled && self.displayed.presence < 0.001 {
+            self.displayed = Signal::default();
+            return (self.displayed, "AUDIO OFF");
+        }
         if let Ok(latest) = self.link.sample.try_lock() {
             self.last = *latest;
         }
-        let enabled = self.wanted.is_some();
         let fresh = enabled
             && self
                 .last

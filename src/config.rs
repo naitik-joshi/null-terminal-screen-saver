@@ -338,6 +338,19 @@ impl Cli {
     }
 }
 
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Identity => "Identity",
+            Self::Rain => "Rain",
+            Self::Spectrum => "Spectrum",
+            Self::Dimension => "Dimension",
+            Self::Inferno => "Inferno",
+            Self::Hyperspace => "Hyperspace",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,18 +414,5 @@ mod tests {
         );
         assert_eq!(session.identity.text, "SIGNAL");
         assert_eq!(saved, Config::default());
-    }
-}
-
-impl Mode {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Identity => "Identity",
-            Self::Rain => "Rain",
-            Self::Spectrum => "Spectrum",
-            Self::Dimension => "Dimension",
-            Self::Inferno => "Inferno",
-            Self::Hyperspace => "Hyperspace",
-        }
     }
 }

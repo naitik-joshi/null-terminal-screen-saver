@@ -19,3 +19,11 @@ unicode-width = "0.2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 signal-hook = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

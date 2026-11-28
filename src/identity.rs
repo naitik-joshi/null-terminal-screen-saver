@@ -158,7 +158,7 @@ impl Typography {
             let glyphs = b"0088BB##%%M&W";
             if glitch {
                 for &(dx, dy) in &self.points {
-                    if hash(tick / 2 ^ (dy as u32 * 19 + dx as u32 / 7)) % 9 < 2 {
+                    if hash((tick / 2) ^ (dy as u32 * 19 + dx as u32 / 7)) % 9 < 2 {
                         f.put(title_x + dx + 1, y + dy, ':', pink);
                         f.put(title_x + dx - 1, y + dy, '.', blue);
                     }

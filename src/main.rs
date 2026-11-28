@@ -2,6 +2,7 @@ mod app;
 mod audio;
 mod config;
 mod identity;
+mod metrics;
 mod scene;
 mod settings;
 mod terminal;

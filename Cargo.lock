@@ -433,6 +433,7 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm",
+ "crossterm_winapi",
  "directories",
  "libc",
  "serde",
