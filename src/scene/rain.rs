@@ -109,7 +109,8 @@ impl Rain {
                 let brightness = if quiet {
                     light * 0.25
                 } else {
-                    light * (0.75 + ctx.audio.energy * 0.33) + ctx.audio.beat * 0.12
+                    light * (0.75 + ctx.audio.energy * 0.24 + ctx.audio.mids * 0.09)
+                        + ctx.audio.beat * 0.12
                 };
                 f.put(
                     stream.x,

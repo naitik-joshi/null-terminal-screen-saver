@@ -1,10 +1,14 @@
 mod rain;
+mod spectrum;
 
 use crate::{
     config::{Config, Mode},
     terminal::Frame,
 };
 use rain::Rain;
+use spectrum::Spectrum;
+
+use crate::audio::Signal;
 
 pub fn hash(mut key: u32) -> u32 {
     key ^= key >> 16;
@@ -31,14 +35,6 @@ impl Rng {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct Signal {
-    pub bass: f32,
-    pub treble: f32,
-    pub energy: f32,
-    pub beat: f32,
-}
-
 pub struct SceneFrame<'a> {
     pub dt: f32,
     pub time: f32,
@@ -49,17 +45,22 @@ pub struct SceneFrame<'a> {
 
 pub struct Scenes {
     rain: Rain,
+    spectrum: Spectrum,
 }
 
 impl Scenes {
     pub fn new(seed: u32) -> Self {
         Self {
             rain: Rain::new(seed),
+            spectrum: Spectrum::default(),
         }
     }
 
     pub fn draw(&mut self, frame: &mut Frame, ctx: &SceneFrame<'_>) {
-        let identity = ctx.config.scene == Mode::Identity;
-        self.rain.draw(frame, ctx, identity);
+        match ctx.config.scene {
+            Mode::Identity => self.rain.draw(frame, ctx, true),
+            Mode::Spectrum => self.spectrum.draw(frame, ctx),
+            _ => self.rain.draw(frame, ctx, false),
+        }
     }
 }

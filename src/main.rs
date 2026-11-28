@@ -1,4 +1,5 @@
 mod app;
+mod audio;
 mod config;
 mod identity;
 mod scene;
@@ -38,6 +39,7 @@ fn main() -> ExitCode {
         if let Some(warning) = &store.warning {
             println!("          {warning}");
         }
+        audio::doctor(&config);
         return ExitCode::SUCCESS;
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {

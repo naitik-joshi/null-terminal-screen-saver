@@ -10,9 +10,10 @@ use crossterm::{
 };
 
 use crate::{
+    audio::Audio,
     config::{Cli, Config, step},
     identity::Typography,
-    scene::{Rng, SceneFrame, Scenes, Signal},
+    scene::{Rng, SceneFrame, Scenes},
     terminal::{Frame, Renderer, Terminal},
     theme::{ColorMode, Colors, shade},
 };
@@ -35,6 +36,8 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
     let mut colors = Colors::new(config.theme, ColorMode::detect(config.ascii));
     let mut scenes = Scenes::new(seed);
     let mut typography = Typography::default();
+    let mut capture = Audio::default();
+    capture.configure(&config);
 
     let mut mouse = None;
     let mut time = 0.0;
@@ -79,7 +82,7 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
                 }
             }
             frame.clear();
-            let audio = Signal::default();
+            let (audio, audio_status) = capture.sample(dt, config.sensitivity);
             let context = SceneFrame {
                 dt,
                 time,
@@ -103,7 +106,7 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
                 let footer = format!(
                     "{label}  /  {} FPS  /  {}  {}",
                     config.fps.fps(),
-                    if paused { "PAUSED" } else { "AMBIENT" },
+                    if paused { "PAUSED" } else { audio_status },
                     if config.hud && config.clock {
                         &time_text
                     } else {
@@ -175,7 +178,10 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
                         renderer.invalidate();
                         transition = 1.0;
                     }
-                    KeyCode::Char('a') => config.audio = !config.audio,
+                    KeyCode::Char('a') => {
+                        config.audio = !config.audio;
+                        capture.configure(&config);
+                    }
                     KeyCode::Char('r') => config.scene = step(old, 1 + (rng.next() % 5) as isize),
                     KeyCode::Char('t') => config.identity.visible = !config.identity.visible,
                     KeyCode::Char('h') => config.hud = !config.hud,

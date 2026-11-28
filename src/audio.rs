@@ -1,0 +1,662 @@
+use std::{
+    env, fs,
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use crate::config::{AudioInput, Config};
+
+pub const BANDS: usize = 32;
+const ANALYSIS_FPS: f32 = 30.0;
+const RAW_MAX: u16 = 1000;
+const FRAME_LIMIT: usize = BANDS * 5 + 8;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Signal {
+    pub bands: [f32; BANDS],
+    pub bass: f32,
+    pub mids: f32,
+    pub treble: f32,
+    pub energy: f32,
+    pub beat: f32,
+    pub presence: f32,
+}
+
+impl Default for Signal {
+    fn default() -> Self {
+        Self {
+            bands: [0.0; BANDS],
+            bass: 0.0,
+            mids: 0.0,
+            treble: 0.0,
+            energy: 0.0,
+            beat: 0.0,
+            presence: 0.0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Analysis {
+    signal: Signal,
+    peaks: [f32; BANDS],
+    fast: f32,
+    slow: f32,
+    loud: u16,
+    quiet: u16,
+    live: bool,
+}
+
+fn approach(current: f32, target: f32, attack: f32, release: f32) -> f32 {
+    current + (target - current) * if target > current { attack } else { release }
+}
+
+impl Analysis {
+    fn update(&mut self, raw: [f32; BANDS]) -> Signal {
+        let peak = raw.into_iter().fold(0.0, f32::max);
+        let threshold = if self.live { 0.002 } else { 0.009 };
+        if peak > threshold {
+            self.loud = self.loud.saturating_add(1);
+            self.quiet = 0;
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+            self.loud = 0;
+        }
+        if self.loud >= 3 {
+            self.live = true;
+        }
+        if self.quiet >= 18 {
+            self.live = false;
+        }
+
+        for ((band, peak), sample) in self.signal.bands.iter_mut().zip(&mut self.peaks).zip(raw) {
+            *peak = (*peak * 0.994).max(sample).max(0.035);
+            let target = if self.live && sample > 0.002 {
+                (sample / *peak).sqrt()
+            } else {
+                0.0
+            };
+            *band = approach(*band, target, 0.46, 0.19);
+        }
+        let mean = |bands: &[f32]| bands.iter().sum::<f32>() / bands.len() as f32;
+        self.signal.bass = mean(&self.signal.bands[..8]);
+        self.signal.mids = mean(&self.signal.bands[8..21]);
+        self.signal.treble = mean(&self.signal.bands[21..]);
+        self.signal.energy = mean(&self.signal.bands);
+        let low = mean(&raw[..8]).sqrt();
+        self.fast = approach(self.fast, low, 0.55, 0.32);
+        self.slow = approach(self.slow, low, 0.072, 0.055);
+        let transient = ((self.fast - self.slow) * 3.6).clamp(0.0, 1.0);
+        self.signal.beat = (self.signal.beat * 0.76).max(if self.live { transient } else { 0.0 });
+        self.signal.presence = approach(self.signal.presence, f32::from(self.live), 0.13, 0.095);
+        self.signal
+    }
+}
+
+fn parse_frame(line: &[u8]) -> Option<[f32; BANDS]> {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let line = line.strip_suffix(b";").unwrap_or(line);
+    let mut tokens = line.split(|byte| *byte == b';');
+    let mut result = [0.0; BANDS];
+    for band in &mut result {
+        let token = tokens.next()?;
+        if token.is_empty() || token.len() > 4 {
+            return None;
+        }
+        let mut value = 0;
+        for byte in token {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            value = value * 10 + u16::from(byte - b'0');
+        }
+        if value > RAW_MAX {
+            return None;
+        }
+        *band = f32::from(value) / f32::from(RAW_MAX);
+    }
+    tokens.next().is_none().then_some(result)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Status {
+    #[default]
+    Off,
+    Starting,
+    Waiting,
+    Missing,
+    Failed,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    signal: Signal,
+    updated: Option<Instant>,
+    status: Status,
+}
+
+fn read_frames(mut pipe: impl Read, mut on_frame: impl FnMut(Signal)) {
+    let mut buf = [0; 2048];
+    let mut line = [0; FRAME_LIMIT];
+    let mut used = 0;
+    let mut analysis = Analysis::default();
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                for &byte in &buf[..n] {
+                    if byte == b'\n' {
+                        if used <= line.len()
+                            && let Some(raw) = parse_frame(&line[..used])
+                        {
+                            on_frame(analysis.update(raw));
+                        }
+                        used = 0;
+                    } else if used <= line.len() {
+                        if used < line.len() {
+                            line[used] = byte;
+                        }
+                        used += 1;
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Capture {
+    input: AudioInput,
+    device: String,
+}
+
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    method: &'static str,
+    source: &'a str,
+}
+
+impl Capture {
+    fn from(config: &Config) -> Option<Self> {
+        config.audio.then(|| Self {
+            input: config.audio_input,
+            device: if config.audio_input == AudioInput::Loopback {
+                config.loopback_device.clone()
+            } else {
+                String::new()
+            },
+        })
+    }
+
+    fn sources(&self, modern: bool) -> Vec<Source<'_>> {
+        let pipewire = Source {
+            method: "pipewire",
+            source: "auto",
+        };
+        let pulse = Source {
+            method: "pulse",
+            source: "auto",
+        };
+        match (env::consts::OS, self.input) {
+            ("macos", AudioInput::Auto) if modern => vec![Source {
+                method: "coreaudio",
+                source: "tap",
+            }],
+            ("macos", AudioInput::Loopback) if valid_device(&self.device) => vec![Source {
+                method: "coreaudio",
+                source: &self.device,
+            }],
+            ("linux", AudioInput::Auto) if modern => vec![pipewire, pulse],
+            ("linux", AudioInput::Auto | AudioInput::Pulse) => vec![pulse],
+            ("linux", AudioInput::Pipewire) if modern => vec![pipewire],
+            ("windows", AudioInput::Auto) if modern => vec![Source {
+                method: "winscap",
+                source: "auto",
+            }],
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn valid_device(name: &str) -> bool {
+    // Only accept explicitly named virtual output loopback devices and safe INI values.
+    let known = name.starts_with("BlackHole ")
+        || name.starts_with("Soundflower (")
+        || matches!(
+            name,
+            "Background Music" | "Background Music (UI Sounds)" | "Loopback Audio"
+        );
+    known
+        && name.len() <= 72
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ()-_.+".contains(&b))
+}
+
+fn cava_path() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "cava.exe" } else { "cava" };
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find_map(|path| {
+            let metadata = path.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return None;
+                }
+            }
+            // Preserve symlink identity while making the command independent of our working directory.
+            if path.is_absolute() {
+                Some(path)
+            } else {
+                env::current_dir().ok().map(|dir| dir.join(path))
+            }
+        })
+}
+
+fn command(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+fn version(path: &Path, cancelled: impl Fn() -> bool) -> Option<String> {
+    let mut output = tempfile::tempfile().ok()?;
+    let mut child = command(path)
+        .arg("-v")
+        .stdout(output.try_clone().ok()?)
+        .spawn()
+        .ok()?;
+    let until = Instant::now() + Duration::from_millis(800);
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < until && !cancelled() => {
+                thread::sleep(Duration::from_millis(12))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    if !success {
+        return None;
+    }
+    output.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = [0; 128];
+    let len = output.read(&mut bytes).ok()?;
+    let line = std::str::from_utf8(&bytes[..len])
+        .ok()?
+        .lines()
+        .next()?
+        .trim();
+    line.strip_prefix("cava ")
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned)
+}
+
+fn modern(version: Option<&str>) -> bool {
+    version
+        .and_then(|v| v.split('.').next())
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v >= 1)
+}
+
+fn cava_config(source: Source<'_>) -> String {
+    format!(
+        "[general]\nbars = {BANDS}\nframerate = {ANALYSIS_FPS}\nautosens = 0\nsensitivity = 100\nsleep_timer = 0\nlive_config = 0\n\
+         [input]\nmethod = {}\nsource = {}\n\
+         [output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\nascii_max_range = {RAW_MAX}\nchannels = mono\nmono_option = average\n\
+         [smoothing]\nnoise_reduction = 0\n",
+        source.method, source.source
+    )
+}
+
+struct Backend {
+    child: Child,
+    reader: Option<JoinHandle<()>>,
+    _home: tempfile::TempDir,
+    started: Instant,
+}
+
+impl Backend {
+    fn start(path: &Path, source: Source<'_>, sample: Arc<Mutex<Sample>>) -> io::Result<Self> {
+        let home = tempfile::Builder::new().prefix("null-audio-").tempdir()?;
+        let config = home.path().join("cava.ini");
+        fs::write(&config, cava_config(source))?;
+        // CAVA may create default shaders and themes even when it reads a custom config.
+        let child = command(path)
+            .args(["-p"])
+            .arg(config)
+            .env("XDG_CONFIG_HOME", home.path())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut backend = Self {
+            child,
+            reader: None,
+            _home: home,
+            started: Instant::now(),
+        };
+        let pipe = backend.child.stdout.take().expect("piped stdout");
+        backend.reader = Some(
+            thread::Builder::new()
+                .name("cava-raw".into())
+                .spawn(move || {
+                    read_frames(pipe, |signal| {
+                        *sample.lock().unwrap() = Sample {
+                            signal,
+                            updated: Some(Instant::now()),
+                            status: Status::Waiting,
+                        };
+                    });
+                })?,
+        );
+        Ok(backend)
+    }
+
+    fn failed(&mut self, updated: Option<Instant>) -> bool {
+        self.reader.as_ref().is_some_and(JoinHandle::is_finished)
+            || !matches!(self.child.try_wait(), Ok(None))
+            || updated.unwrap_or(self.started).elapsed() > Duration::from_secs(6)
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // Ask CAVA to release its audio device and tap before forcing it to stop.
+            // This PID is owned by this Child and has not been reaped.
+            unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
+            let until = Instant::now() + Duration::from_millis(240);
+            while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+                thread::sleep(Duration::from_millis(12));
+            }
+        }
+        if matches!(self.child.try_wait(), Ok(None) | Err(_)) {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Link {
+    request: Mutex<Option<Option<Capture>>>,
+    sample: Arc<Mutex<Sample>>,
+    stop: AtomicBool,
+}
+
+#[derive(Default)]
+pub struct Audio {
+    wanted: Option<Capture>,
+    link: Arc<Link>,
+    worker: Option<JoinHandle<()>>,
+    last: Sample,
+    displayed: Signal,
+}
+
+impl Audio {
+    pub fn configure(&mut self, config: &Config) {
+        let wanted = Capture::from(config);
+        if self.wanted == wanted {
+            return;
+        }
+        self.wanted = wanted.clone();
+        *self.link.request.lock().unwrap() = Some(wanted);
+        let link = Arc::clone(&self.link);
+        if self.worker.is_none() {
+            self.worker = thread::Builder::new()
+                .name("cava-control".into())
+                .spawn(move || manage(&link))
+                .ok();
+        }
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        } else {
+            self.last.status = Status::Failed;
+        }
+    }
+
+    pub fn sample(&mut self, dt: f32, sensitivity: u8) -> (Signal, &'static str) {
+        if let Ok(latest) = self.link.sample.try_lock() {
+            self.last = *latest;
+        }
+        let enabled = self.wanted.is_some();
+        let fresh = enabled
+            && self
+                .last
+                .updated
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(350));
+        let target = if fresh {
+            self.last.signal
+        } else {
+            Signal::default()
+        };
+        let gain = f32::from(sensitivity) * 0.01;
+        let weight = 1.0 - (-dt * 20.0).exp();
+        let smooth = |from: f32, to: f32| from + (to - from) * weight;
+        for (band, input) in self.displayed.bands.iter_mut().zip(target.bands) {
+            *band = smooth(*band, (input * gain).min(1.0));
+        }
+        self.displayed.bass = smooth(self.displayed.bass, (target.bass * gain).min(1.0));
+        self.displayed.mids = smooth(self.displayed.mids, (target.mids * gain).min(1.0));
+        self.displayed.treble = smooth(self.displayed.treble, (target.treble * gain).min(1.0));
+        self.displayed.energy = smooth(self.displayed.energy, (target.energy * gain).min(1.0));
+        self.displayed.beat = smooth(self.displayed.beat, (target.beat * gain).min(1.0));
+        self.displayed.presence = smooth(self.displayed.presence, target.presence);
+
+        let status = if !enabled {
+            "AUDIO OFF"
+        } else if self.displayed.presence > 0.35 {
+            "AUDIO LIVE"
+        } else {
+            match self.last.status {
+                Status::Off | Status::Starting => "AUDIO STARTING",
+                Status::Waiting => "AMBIENT / LISTENING",
+                Status::Missing => "AMBIENT / NO CAVA",
+                Status::Failed => "AMBIENT / AUDIO UNAVAILABLE",
+            }
+        };
+        (self.displayed, status)
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.link.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
+    }
+}
+
+fn manage(link: &Link) {
+    let mut backend: Option<Backend> = None;
+    let mut capture = None;
+    let mut path = None;
+    let mut modern_build = false;
+    let mut attempt = 0;
+    loop {
+        if link.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let request = link.request.lock().unwrap().take();
+        if let Some(request) = request {
+            backend.take();
+            capture = request;
+            attempt = 0;
+            path = None;
+            if capture.is_some() {
+                *link.sample.lock().unwrap() = Sample {
+                    status: Status::Starting,
+                    ..Sample::default()
+                };
+                path = cava_path();
+                if let Some(p) = &path {
+                    let installed = version(p, || {
+                        link.stop.load(Ordering::Relaxed) || link.request.lock().unwrap().is_some()
+                    });
+                    modern_build = modern(installed.as_deref());
+                    if link.stop.load(Ordering::Relaxed) || link.request.lock().unwrap().is_some() {
+                        continue;
+                    }
+                } else {
+                    link.sample.lock().unwrap().status = Status::Missing;
+                }
+            } else {
+                *link.sample.lock().unwrap() = Sample::default();
+            }
+        }
+
+        if let Some((capture, path)) = capture.as_ref().zip(path.as_ref()) {
+            let updated = link.sample.lock().unwrap().updated;
+            if backend
+                .as_mut()
+                .is_some_and(|backend| backend.failed(updated))
+            {
+                backend.take();
+            }
+            if backend.is_none() {
+                *link.sample.lock().unwrap() = Sample {
+                    status: Status::Starting,
+                    ..Sample::default()
+                };
+                for source in capture.sources(modern_build).into_iter().skip(attempt) {
+                    attempt += 1;
+                    if let Ok(child) = Backend::start(path, source, Arc::clone(&link.sample)) {
+                        backend = Some(child);
+                        break;
+                    }
+                }
+                if backend.is_none() {
+                    link.sample.lock().unwrap().status = Status::Failed;
+                }
+            }
+        }
+
+        if backend.is_some() {
+            thread::park_timeout(Duration::from_millis(80));
+        } else {
+            thread::park();
+        }
+    }
+}
+
+pub fn doctor(config: &Config) {
+    let installed = cava_path();
+    let version = installed
+        .as_deref()
+        .and_then(|path| version(path, || false));
+    match (&installed, &version) {
+        (Some(path), Some(version)) => println!("CAVA      {version} ({})", path.display()),
+        (Some(path), None) => println!("CAVA      found, version unavailable ({})", path.display()),
+        (None, _) => println!("CAVA      missing from PATH"),
+    }
+    let supported = match env::consts::OS {
+        "macos" => {
+            "Core Audio Tap (CAVA 1.0+, macOS 14.2+, system audio permission), named virtual loopback"
+        }
+        "linux" => "PipeWire sink monitor (CAVA 1.0+), PulseAudio default sink monitor",
+        "windows" => "WASAPI default output loopback (CAVA 1.0+)",
+        _ => "ambient scenes",
+    };
+    println!("Capture   {supported}");
+    if let Some(capture) = Capture::from(config) {
+        let sources = capture.sources(modern(version.as_deref()));
+        if sources.is_empty() {
+            println!("Audio     ambient until a compatible capture source is available");
+        } else {
+            let configured: Vec<_> = sources
+                .iter()
+                .map(|source| format!("{}/{}", source.method, source.source))
+                .collect();
+            println!(
+                "Audio     {} (live capture checked when a scene starts)",
+                configured.join(" or ")
+            );
+        }
+    } else {
+        println!("Audio     disabled");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_frames_require_exactly_the_configured_bands() {
+        let frame = format!("{}1000;\r", "500;".repeat(BANDS - 1));
+        let result = parse_frame(frame.as_bytes()).unwrap();
+        assert_eq!(result[0], 0.5);
+        assert_eq!(result[BANDS - 1], 1.0);
+        assert!(parse_frame(b"1;2;").is_none());
+        assert!(parse_frame(format!("{}2;", frame.trim_end()).as_bytes()).is_none());
+        assert!(parse_frame(format!("{}1001;", "0;".repeat(BANDS - 1)).as_bytes()).is_none());
+    }
+
+    #[test]
+    fn reader_recovers_after_startup_text_and_oversized_lines() {
+        let input = format!(
+            "cava boot\n{}\n{}\n",
+            "9".repeat(FRAME_LIMIT + 90),
+            "200;".repeat(BANDS)
+        );
+        let mut frames = 0;
+        read_frames(input.as_bytes(), |_| frames += 1);
+        assert_eq!(frames, 1);
+    }
+
+    #[test]
+    fn silence_has_hysteresis_and_releases_smoothly() {
+        let mut analysis = Analysis::default();
+        for _ in 0..2 {
+            assert_eq!(analysis.update([0.5; BANDS]).presence, 0.0);
+        }
+        assert!(analysis.update([0.5; BANDS]).presence > 0.0);
+        assert!(analysis.update([0.0; BANDS]).presence > 0.13);
+        for _ in 0..100 {
+            analysis.update([0.0; BANDS]);
+        }
+        assert!(analysis.signal.presence < 0.001);
+        assert!(analysis.signal.energy < 0.001);
+    }
+
+    #[test]
+    fn generated_sources_never_fall_back_to_default_input() {
+        assert!(valid_device("BlackHole 2ch"));
+        assert!(!valid_device("BlackHole 2ch\nsource = auto_input"));
+        assert!(!valid_device("auto_input"));
+        let ini = cava_config(Source {
+            method: "coreaudio",
+            source: "tap",
+        });
+        assert!(ini.contains("source = tap\n"));
+        assert!(ini.contains("raw_target = /dev/stdout"));
+    }
+}
