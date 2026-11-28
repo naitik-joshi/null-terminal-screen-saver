@@ -17,7 +17,7 @@ use crate::{
     metrics::FrameReport,
     scene::{Rng, SceneFrame, Scenes},
     settings::{Settings, SettingsAction},
-    terminal::{Frame, Renderer, Terminal},
+    terminal::{Frame, Renderer, Terminal, viewport_origin},
     theme::{ColorMode, Colors, shade},
 };
 
@@ -48,7 +48,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     screen.mouse(config.mouse || config.exit_on_input);
     // Subscribe before sizing so an immediate resize cannot be missed.
     event::poll(Duration::ZERO)?;
-    let (w, h) = terminal::size()?;
+    let (mut w, mut h) = terminal::size()?;
     let mut frame = Frame::new(w, h);
     let mut outgoing = Frame::new(w, h);
     let mut renderer = Renderer::new(w, h);
@@ -78,6 +78,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut pacing = Pacing::new(config.fps, last);
     let mut notice = Notice::new(last, store.warning.as_deref());
     let mut report = FrameReport::from_env();
+    let mut resizing = None;
 
     loop {
         #[cfg(unix)]
@@ -85,6 +86,19 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             break;
         }
         let now = Instant::now();
+        if let Some((width, height, due)) = resizing
+            && now >= due
+        {
+            resizing = None;
+            if (w, h) != (width, height) {
+                (w, h) = (width, height);
+                frame.resize(w, h);
+                outgoing.resize(w, h);
+                renderer.resize(w, h);
+            }
+            transition = 1.0;
+            dirty = true;
+        }
         let playing = !paused && !help;
         let show_time =
             config.hud && config.clock || config.identity.visible && config.identity.date;
@@ -95,11 +109,14 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         if notice.expire(now) {
             dirty = true;
         }
-        if dirty || (playing && now >= next) {
+        if resizing.is_none()
+            && renderer.ready(&screen, now, dirty)?
+            && (dirty || (playing && now >= next))
+        {
             let scheduled = playing && now >= next;
             let period = pacing.period();
             let dt = if playing {
-                now.saturating_duration_since(last).as_secs_f32().min(0.1)
+                now.saturating_duration_since(last).as_secs_f32().min(0.2)
             } else {
                 0.0
             };
@@ -179,7 +196,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             if let Some(panel) = &mut settings {
                 panel.draw(&mut frame, &config);
             }
-            let bytes = renderer.draw(&mut screen, &frame, &colors)?;
+            let bytes = renderer.draw(&mut screen, &frame, &colors, now)?;
             if scheduled {
                 let work = now.elapsed();
                 if let Some(report) = &mut report {
@@ -195,18 +212,23 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             dirty = false;
         }
 
-        let deadline = if playing {
+        let draw = if dirty {
+            now
+        } else if playing {
             next
-        } else if show_time {
-            clock.due
         } else {
             now + Duration::from_secs(30)
         };
-        let deadline = if notice.text.is_empty() {
-            deadline
-        } else {
-            deadline.min(notice.until)
-        };
+        let mut deadline = renderer.deadline(draw, now, dirty);
+        if show_time {
+            deadline = deadline.min(clock.due);
+        }
+        if !notice.text.is_empty() {
+            deadline = deadline.min(notice.until);
+        }
+        if let Some((_, _, due)) = resizing {
+            deadline = due;
+        }
         let wait = deadline.saturating_duration_since(Instant::now());
         #[cfg(unix)]
         let wait = wait.min(Duration::from_millis(250));
@@ -361,17 +383,20 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 {
                     break;
                 }
-                if config.mouse {
-                    mouse = Some((i32::from(event.column), i32::from(event.row)));
+                if config.mouse && resizing.is_none() {
+                    let origin = viewport_origin(w, h);
+                    let x = i32::from(event.column) - i32::from(origin.0);
+                    let y = i32::from(event.row) - i32::from(origin.1);
+                    mouse =
+                        ((0..frame.w).contains(&x) && (0..frame.h).contains(&y)).then_some((x, y));
                 }
             }
-            Event::Resize(w, h) => {
-                frame.resize(w, h);
-                outgoing.resize(w, h);
-                renderer.resize(w, h);
-                mouse = None;
-                transition = 1.0;
-                dirty = true;
+            Event::Resize(width, height) => {
+                if (width, height) != (w, h) || resizing.is_some() {
+                    renderer.cancel_pending();
+                    resizing = Some((width, height, Instant::now() + Duration::from_millis(45)));
+                    mouse = None;
+                }
             }
             _ => {}
         }

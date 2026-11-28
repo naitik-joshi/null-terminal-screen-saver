@@ -85,6 +85,34 @@ def check_scenes(binary, env):
             app.quit_with(b"\x03" if index == 0 else b"q", signal.SIGTERM if index == 1 else None)
 
 
+def check_fullscreen_backpressure(binary, env):
+    # Deliberately stop reading the PTY, as a busy fullscreen terminal can do.
+    # Input goes in the other direction and must remain usable.
+    with Session(binary, ["inferno", "--no-audio"], env, 208, 70) as app:
+        app.until(ENTER)
+        time.sleep(0.45)
+        for width, height in [(219, 72), (295, 90), (410, 132)]:
+            app.size(width, height)
+            app.process.send_signal(signal.SIGWINCH)
+            time.sleep(0.012)
+        time.sleep(0.22)
+        app.send(b"q")
+        assert app.process.wait(timeout=1.35) == 0
+        assert termios.tcgetattr(app.slave) == app.saved_attributes
+        app.until(LEAVE)
+
+    with Session(binary, ["rain", "--no-audio"], env, 120, 35) as app:
+        app.until(b"Rain")
+        for width, height in [(210, 65), (320, 105), (410, 132)]:
+            app.size(width, height)
+            app.process.send_signal(signal.SIGWINCH)
+            time.sleep(0.015)
+        app.until(b"\x1b[2J")
+        app.send(b"s")
+        app.until(b"NULL / SETTINGS")
+        app.quit_with()
+
+
 def check_settings(binary, env, path):
     with Session(binary, ["rain", "--settings", "--theme", "purple", "--no-audio"], env) as app:
         app.until(b"NULL / SETTINGS")
@@ -173,11 +201,12 @@ def main():
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", NULL_CONFIG=str(config))
         env.pop("NO_COLOR", None)
         check_scenes(binary, env)
+        check_fullscreen_backpressure(binary, env)
         check_settings(binary, env, config)
         check_audio(binary, env, work, config)
         result = subprocess.run([binary, "--no-audio"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
         assert result.returncode != 0 and not result.stdout and b"interactive terminal" in result.stderr
-    print("Passed all six scenes, resize, Ctrl+C, SIGTERM, settings save/cancel/backup, audio state and cleanup, and non-interactive launch.")
+    print("Passed all six scenes, resize and fullscreen backpressure, Ctrl+C, SIGTERM, settings save/cancel/backup, audio state and cleanup, and non-interactive launch.")
 
 
 if __name__ == "__main__":
