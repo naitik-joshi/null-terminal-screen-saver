@@ -436,6 +436,7 @@ dependencies = [
  "directories",
  "libc",
  "serde",
+ "signal-hook",
  "tempfile",
  "toml",
  "unicode-width",

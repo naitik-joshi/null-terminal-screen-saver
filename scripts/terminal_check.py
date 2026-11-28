@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Exercise NULL through a real Unix PTY. No Python packages are required."""
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tomllib
+
+
+SCENES = ("identity", "rain", "spectrum", "dimension", "inferno", "hyperspace")
+ENTER = b"\x1b[?1049h"
+LEAVE = b"\x1b[?1049l"
+
+
+class Session:
+    def __init__(self, binary, args, env, width=112, height=32):
+        self.master, self.slave = pty.openpty()
+        self.size(width, height)
+        self.saved_attributes = termios.tcgetattr(self.slave)
+        self.process = subprocess.Popen(
+            [str(binary), *args],
+            stdin=self.slave, stdout=self.slave, stderr=self.slave, env=env,
+            start_new_session=True,
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        os.close(self.master)
+        os.close(self.slave)
+
+    def size(self, width, height):
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+
+    def send(self, data):
+        os.write(self.master, data)
+
+    def until(self, check, timeout=4.0):
+        if isinstance(check, bytes):
+            needle = check
+            check = lambda out: needle in out
+        chunks = bytearray()
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if select.select([self.master], [], [], 0.04)[0]:
+                chunks.extend(os.read(self.master, 65536))
+            if check(chunks):
+                return chunks
+        raise AssertionError(f"terminal expectation timed out. Last output: {bytes(chunks[-320:])!r}")
+
+    def quit_with(self, key=b"q", signal_number=None):
+        if signal_number is None:
+            self.send(key)
+        else:
+            self.process.send_signal(signal_number)
+        output = self.until(LEAVE)
+        assert b"\x1b[?25h" in output
+        assert self.process.wait(timeout=2) == 0
+        assert termios.tcgetattr(self.slave) == self.saved_attributes
+
+
+def check_scenes(binary, env):
+    for index, scene in enumerate(SCENES):
+        with Session(binary, [scene, "--no-audio", "--ascii"], env) as app:
+            opened = app.until(scene.title().encode())
+            assert ENTER in opened and b"\x1b[?25l" in opened
+            for width, height in [(10, 4), (168, 45)]:
+                app.size(width, height)
+                app.process.send_signal(signal.SIGWINCH)
+                app.until(b"\x1b[2J")
+            app.quit_with(b"\x03" if index == 0 else b"q", signal.SIGTERM if index == 1 else None)
+
+
+def check_settings(binary, env, path):
+    with Session(binary, ["rain", "--settings", "--theme", "purple", "--no-audio"], env) as app:
+        app.until(b"NULL / SETTINGS")
+        app.send(b"\x1b[B\x1b[B\r" + b"\x7f" * 4 + b"STATION-7\r\t")
+        app.send(b"\x13")
+        app.until(b"Settings saved")
+        app.quit_with()
+    config = tomllib.loads(path.read_text())
+    assert config["scene"] == "identity" and config["theme"] == "acid" and config["audio"]
+    assert config["identity"]["text"] == "STATION-7"
+
+    with Session(binary, ["--settings", "--no-audio"], env) as app:
+        app.until(b"NULL / SETTINGS")
+        app.send(b"\x1b[F\r\x1b")
+        app.until(b"Settings cancelled")
+        app.quit_with()
+    assert tomllib.loads(path.read_text()) == config
+
+    invalid = b"broken = [\xff"
+    path.write_bytes(invalid)
+    with Session(binary, ["--settings", "--no-audio"], env) as app:
+        app.until(b"NULL / SETTINGS")
+        app.send(b"\x13")
+        app.until(b"Settings saved")
+        app.quit_with()
+    assert tomllib.loads(path.read_text())["identity"]["text"] == "NULL"
+    assert [p.read_bytes() for p in path.parent.glob("config.invalid-*.toml")] == [invalid]
+
+
+def check_audio(binary, env, work, config):
+    (work / "cava").write_text(f"#!{sys.executable}\n" + """import os, pathlib, sys, time
+if sys.argv[1:] == ["-v"]:
+    print("cava 1.0.0")
+    raise SystemExit
+cfg = pathlib.Path(sys.argv[2])
+ini = cfg.read_text()
+assert "raw_target = /dev/stdout" in ini
+assert "source = tap" in ini or "source = auto" in ini
+assert pathlib.Path(os.environ["XDG_CONFIG_HOME"]) == cfg.parent
+with open(os.environ["NULL_TEST_CHILDREN"], "a") as children:
+    print(f"{os.getpid()}\t{cfg.parent}", file=children)
+at = time.monotonic()
+while True:
+    gain = "430;" if (time.monotonic() - at) % 4 < 1.55 else "0;"
+    print(gain * 32, flush=True)
+    time.sleep(1 / 30)
+""")
+    (work / "cava").chmod(0o700)
+    config.write_text("hud = true\n")
+    children = work / "child-processes"
+    fixture_env = dict(env, PATH=f"{work}{os.pathsep}{env['PATH']}", NULL_TEST_CHILDREN=str(children))
+
+    def recorded():
+        return [line.split("\t", 1) for line in children.read_text().splitlines()] if children.exists() else []
+
+    def reaped(row):
+        pid, folder = row
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return not Path(folder).exists()
+        return False
+
+    doctor = subprocess.check_output([binary, "doctor"], env=fixture_env, text=True)
+    assert "1.0.0" in doctor, doctor
+    with Session(binary, ["spectrum"], fixture_env) as app:
+        app.until(b"SYSTEM OUTPUT")
+        app.until(b"AMBIENT MOTION")
+        app.send(b"a")
+        app.until(lambda _: len(recorded()) == 1 and reaped(recorded()[0]))
+        app.send(b"a")
+        app.until(lambda _: len(recorded()) == 2)
+        app.quit_with()
+        assert reaped(recorded()[1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", nargs="?", default="target/release/null", type=Path)
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    with tempfile.TemporaryDirectory(prefix="null-terminal-check-") as folder:
+        work = Path(folder)
+        config = work / "config.toml"
+        config.write_text("hud = true\n")
+        env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", NULL_CONFIG=str(config))
+        env.pop("NO_COLOR", None)
+        check_scenes(binary, env)
+        check_settings(binary, env, config)
+        check_audio(binary, env, work, config)
+        result = subprocess.run([binary, "--no-audio"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
+        assert result.returncode != 0 and not result.stdout and b"interactive terminal" in result.stderr
+    print("Passed all six scenes, resize, Ctrl+C, SIGTERM, settings save/cancel/backup, audio state and cleanup, and non-interactive launch.")
+
+
+if __name__ == "__main__":
+    main()

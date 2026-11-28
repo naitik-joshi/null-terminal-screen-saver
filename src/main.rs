@@ -3,6 +3,7 @@ mod audio;
 mod config;
 mod identity;
 mod scene;
+mod settings;
 mod terminal;
 mod theme;
 
@@ -17,7 +18,7 @@ use config::{Cli, Launch, Store};
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let (store, saved) = Store::load();
-    let config = cli.apply(saved);
+    let config = cli.apply(saved.clone());
     if matches!(cli.command, Some(Launch::Doctor)) {
         println!("NULL {}", env!("CARGO_PKG_VERSION"));
         println!(
@@ -47,7 +48,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match terminal::run_safely(|| app::run(&cli, config)) {
+    match terminal::run_safely(|| app::run(&cli, store, saved)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("null: {error}");

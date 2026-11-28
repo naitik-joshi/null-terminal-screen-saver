@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     io,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -11,14 +12,18 @@ use crossterm::{
 
 use crate::{
     audio::Audio,
-    config::{Cli, Config, step},
+    config::{Cli, Config, FrameRate, Mode, Store, step},
     identity::Typography,
     scene::{Rng, SceneFrame, Scenes},
+    settings::{Settings, SettingsAction},
     terminal::{Frame, Renderer, Terminal},
     theme::{ColorMode, Colors, shade},
 };
 
-pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
+const TRANSITION_SECONDS: f32 = 0.26;
+
+pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
+    let mut config = cli.apply(saved.clone());
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -27,8 +32,21 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
     if cli.shuffle || (config.shuffle && !cli.has_scene()) {
         config.scene = step(config.scene, (rng.next() % 6) as isize);
     }
+
+    #[cfg(unix)]
+    let shutdown = {
+        use std::sync::{Arc, atomic::AtomicBool};
+        let flag = Arc::new(AtomicBool::new(false));
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            signal_hook::flag::register(signal, Arc::clone(&flag))?;
+        }
+        flag
+    };
+
     let mut screen = Terminal::enter()?;
     screen.mouse(config.mouse || config.exit_on_input);
+    // Subscribe before sizing so an immediate resize cannot be missed.
+    event::poll(Duration::ZERO)?;
     let (w, h) = terminal::size()?;
     let mut frame = Frame::new(w, h);
     let mut outgoing = Frame::new(w, h);
@@ -45,26 +63,39 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
     let mut since_scene = 0.0;
     let mut paused = false;
     let mut help = false;
+    let mut settings = cli.settings.then(|| {
+        let mut panel = Settings::new(&config);
+        panel.message.clone_from(&store.warning);
+        panel
+    });
     let mut dirty = true;
     let mut last = Instant::now();
     let mut next = last;
-    let mut clock_due = last;
-    let mut time_text = String::new();
-    let mut date_text = String::new();
+    let mut clock = Clock::new(last);
+    let mut hud = String::with_capacity(96);
+    let mut hud_key = None;
+    let mut pacing = Pacing::new(config.fps, last);
+    let mut notice = Notice::new(last, store.warning.as_deref());
 
-    'main: loop {
+    loop {
+        #[cfg(unix)]
+        if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
         let now = Instant::now();
         let playing = !paused && !help;
         let show_time =
             config.hud && config.clock || config.identity.visible && config.identity.date;
-        if show_time && now >= clock_due {
-            let local = Local::now();
-            time_text = local.format("%H:%M:%S").to_string();
-            date_text = local.format("%Y-%m-%d").to_string();
-            clock_due = now + Duration::from_secs(1);
+        if show_time && now >= clock.due {
+            clock.update(now);
+            dirty = true;
+        }
+        if notice.expire(now) {
             dirty = true;
         }
         if dirty || (playing && now >= next) {
+            let scheduled = playing && now >= next;
+            let period = pacing.period();
             let dt = if playing {
                 now.saturating_duration_since(last).as_secs_f32().min(0.1)
             } else {
@@ -72,13 +103,19 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
             };
             last = now;
             if playing {
-                time += dt;
-                since_scene += dt;
-                if config.cycle && since_scene >= f32::from(config.cycle_seconds) {
-                    outgoing.copy_from(&frame);
-                    transition = 0.0;
-                    config.scene = step(config.scene, 1);
-                    since_scene = 0.0;
+                time = (time + dt).min(32_768.0);
+                // Preserve fractional precision across long sessions.
+                if time >= 32_768.0 {
+                    time = 0.0;
+                }
+                if config.cycle && settings.is_none() {
+                    since_scene += dt;
+                    if since_scene >= f32::from(config.cycle_seconds) {
+                        outgoing.copy_from(&frame);
+                        transition = 0.0;
+                        config.scene = step(config.scene, 1);
+                        since_scene = 0.0;
+                    }
                 }
             }
             frame.clear();
@@ -96,53 +133,78 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
                 config.scene,
                 &config,
                 time,
-                audio.energy,
-                &date_text,
+                (audio.energy * 0.65 + audio.beat * 0.35).min(1.0),
+                &clock.date,
             );
             frame.transition(&outgoing, transition);
-            transition = (transition + dt * 3.8).min(1.0);
+            transition = (transition + dt / TRANSITION_SECONDS).min(1.0);
             if config.hud || paused {
                 let label = config.scene.name();
-                let footer = format!(
-                    "{label}  /  {} FPS  /  {}  {}",
-                    config.fps.fps(),
-                    if paused { "PAUSED" } else { audio_status },
-                    if config.hud && config.clock {
-                        &time_text
-                    } else {
-                        ""
+                let audio = if paused { "PAUSED" } else { audio_status };
+                let stamp = (config.hud && config.clock).then_some(clock.due);
+                let key = (label, pacing.measured, audio, stamp);
+                if hud_key != Some(key) {
+                    hud_key = Some(key);
+                    hud.clear();
+                    let _ = write!(hud, "{label}  /  {} FPS  /  {audio}", pacing.measured);
+                    if stamp.is_some() {
+                        let _ = write!(hud, "  /  {}", clock.time);
                     }
-                );
+                }
                 frame.text(
                     1,
                     frame.h - 1,
-                    &footer,
+                    &hud,
                     frame.w - 2,
                     shade(4, 0.75),
+                    config.ascii,
+                );
+            }
+            if !notice.text.is_empty() {
+                let y = frame.h - 1 - i32::from(config.hud || paused);
+                frame.text(
+                    1,
+                    y,
+                    &notice.text,
+                    frame.w - 2,
+                    shade(0, 0.76),
                     config.ascii,
                 );
             }
             if help {
                 draw_help(&mut frame, config.ascii);
             }
+            if let Some(panel) = &mut settings {
+                panel.draw(&mut frame, &config);
+            }
             renderer.draw(&mut screen, &frame, &colors)?;
-            let period = Duration::from_secs_f64(1.0 / f64::from(config.fps.fps()));
-            next = if now.saturating_duration_since(next) > period {
-                now + period
-            } else {
-                next + period
-            };
+            if scheduled {
+                let adapted = pacing.frame(now, now.elapsed());
+                next = if adapted || now.saturating_duration_since(next) > period {
+                    now + pacing.period()
+                } else {
+                    next + period
+                };
+            }
             dirty = false;
         }
 
-        let wait = if playing {
+        let deadline = if playing {
             next
         } else if show_time {
-            clock_due
+            clock.due
         } else {
-            Instant::now() + Duration::from_secs(30)
+            now + Duration::from_secs(30)
         };
-        if !event::poll(wait.saturating_duration_since(Instant::now()))? {
+        let deadline = if notice.text.is_empty() {
+            deadline
+        } else {
+            deadline.min(notice.until)
+        };
+        let wait = deadline.saturating_duration_since(Instant::now());
+        #[cfg(unix)]
+        let wait = wait.min(Duration::from_millis(250));
+        if !event::poll(wait)? {
             continue;
         }
         match event::read()? {
@@ -151,62 +213,147 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
                     KeyCode::Char(ch) => KeyCode::Char(ch.to_ascii_lowercase()),
                     other => other,
                 };
-                if config.exit_on_input
-                    || code == KeyCode::Char('q')
-                    || (code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let editing = settings.as_ref().is_some_and(Settings::editing);
+                let quick_exit = config.exit_on_input && settings.is_none() && !help;
+                if quick_exit
+                    || code == KeyCode::Char('q') && !editing
+                    || code == KeyCode::Char('c') && ctrl
                 {
-                    break 'main;
+                    break;
                 }
-                if help {
+
+                let old = View::from(&config);
+                if let Some(panel) = &mut settings {
+                    match panel.key(&mut config, key) {
+                        SettingsAction::Continue => {}
+                        SettingsAction::Cancel => {
+                            config = settings.take().expect("settings panel").cancel();
+                            notice.set("Settings cancelled");
+                        }
+                        SettingsAction::Save => {
+                            let merged = panel.merged(&config, &saved);
+                            match store.save(&merged) {
+                                Ok(()) => {
+                                    saved = merged;
+                                    settings = None;
+                                    notice.set("Settings saved");
+                                }
+                                Err(error) => {
+                                    panel.message = Some(format!("Save failed: {error}"));
+                                    panel.preview = false;
+                                }
+                            }
+                        }
+                    }
+                } else if help {
                     if matches!(code, KeyCode::Esc | KeyCode::Char('?')) {
                         help = false;
                         last = Instant::now();
                         next = last;
-                        dirty = true;
+                        pacing.restart(last);
+                    } else {
+                        continue;
                     }
-                    continue;
+                } else {
+                    match code {
+                        KeyCode::Left => config.scene = step(config.scene, -1),
+                        KeyCode::Right => config.scene = step(config.scene, 1),
+                        KeyCode::Up | KeyCode::Down => {
+                            config.intensity = if code == KeyCode::Up {
+                                config.intensity.saturating_add(5).min(100)
+                            } else {
+                                config.intensity.saturating_sub(5)
+                            };
+                            notice.print(format_args!("Intensity {}%", config.intensity));
+                        }
+                        KeyCode::Char('c') => {
+                            config.theme = step(config.theme, 1);
+                            notice.print(format_args!("{:?} palette", config.theme));
+                        }
+                        KeyCode::Char('a') => {
+                            config.audio = !config.audio;
+                            notice.set(if config.audio {
+                                "System audio on"
+                            } else {
+                                "System audio off"
+                            });
+                        }
+                        KeyCode::Char('r') => {
+                            config.scene = step(config.scene, 1 + (rng.next() % 5) as isize)
+                        }
+                        KeyCode::Char('t') => config.identity.visible = !config.identity.visible,
+                        KeyCode::Char('h') => config.hud = !config.hud,
+                        KeyCode::Char('f') => {
+                            config.fps = step(config.fps, 1);
+                            if config.fps == FrameRate::Adaptive {
+                                notice.set("Adaptive frame rate");
+                            } else {
+                                notice.print(format_args!("{} FPS", config.fps.fps()));
+                            }
+                        }
+                        KeyCode::Char('s') => {
+                            let mut panel = Settings::new(&config);
+                            panel.message.clone_from(&store.warning);
+                            settings = Some(panel);
+                            transition = 1.0;
+                        }
+                        KeyCode::Char(' ') => {
+                            paused = !paused;
+                            last = Instant::now();
+                            next = last;
+                            pacing.restart(last);
+                        }
+                        KeyCode::Char('?') => help = true,
+                        _ => continue,
+                    }
                 }
-                let old = config.scene;
-                match code {
-                    KeyCode::Left => config.scene = step(old, -1),
-                    KeyCode::Right => config.scene = step(old, 1),
-                    KeyCode::Up => config.intensity = config.intensity.saturating_add(5).min(100),
-                    KeyCode::Down => config.intensity = config.intensity.saturating_sub(5),
-                    KeyCode::Char('c') => {
-                        config.theme = step(config.theme, 1);
-                        colors = Colors::new(config.theme, ColorMode::detect(config.ascii));
-                        renderer.invalidate();
-                        transition = 1.0;
-                    }
-                    KeyCode::Char('a') => {
-                        config.audio = !config.audio;
-                        capture.configure(&config);
-                    }
-                    KeyCode::Char('r') => config.scene = step(old, 1 + (rng.next() % 5) as isize),
-                    KeyCode::Char('t') => config.identity.visible = !config.identity.visible,
-                    KeyCode::Char('h') => config.hud = !config.hud,
-                    KeyCode::Char('f') => {
-                        config.fps = step(config.fps, 1);
-                        next = Instant::now();
-                    }
-                    KeyCode::Char(' ') => {
-                        paused = !paused;
-                        last = Instant::now();
-                        next = last;
-                    }
-                    KeyCode::Char('?') => help = true,
-                    _ => continue,
-                }
-                if old != config.scene {
-                    outgoing.copy_from(&frame);
-                    transition = if paused { 1.0 } else { 0.0 };
+
+                if old.scene != config.scene {
                     since_scene = 0.0;
+                    if paused
+                        || settings.is_some()
+                        || old.theme != config.theme
+                        || old.ascii != config.ascii
+                    {
+                        transition = 1.0;
+                    } else {
+                        outgoing.copy_from(&frame);
+                        transition = 0.0;
+                    }
+                }
+                if old.theme != config.theme || old.ascii != config.ascii {
+                    colors = Colors::new(config.theme, ColorMode::detect(config.ascii));
+                    renderer.invalidate();
+                    transition = 1.0;
+                }
+                if old.fps != config.fps {
+                    let now = Instant::now();
+                    pacing = Pacing::new(config.fps, now);
+                    next = now;
+                }
+                capture.configure(&config);
+                screen.mouse(config.mouse || config.exit_on_input && settings.is_none());
+                if !config.mouse {
+                    mouse = None;
                 }
                 dirty = true;
             }
+            Event::Paste(text) => {
+                if let Some(panel) = &mut settings {
+                    panel.paste(&mut config, &text);
+                    dirty = panel.editing();
+                } else if config.exit_on_input && !help {
+                    break;
+                }
+            }
             Event::Mouse(event) => {
-                if config.exit_on_input && !matches!(event.kind, MouseEventKind::Up(_)) {
-                    break 'main;
+                if config.exit_on_input
+                    && settings.is_none()
+                    && !help
+                    && !matches!(event.kind, MouseEventKind::Up(_))
+                {
+                    break;
                 }
                 if config.mouse {
                     mouse = Some((i32::from(event.column), i32::from(event.row)));
@@ -216,6 +363,7 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
                 frame.resize(w, h);
                 outgoing.resize(w, h);
                 renderer.resize(w, h);
+                mouse = None;
                 transition = 1.0;
                 dirty = true;
             }
@@ -223,6 +371,153 @@ pub fn run(cli: &Cli, mut config: Config) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+struct View {
+    scene: Mode,
+    theme: crate::config::Palette,
+    ascii: bool,
+    fps: FrameRate,
+}
+
+impl From<&Config> for View {
+    fn from(config: &Config) -> Self {
+        Self {
+            scene: config.scene,
+            theme: config.theme,
+            ascii: config.ascii,
+            fps: config.fps,
+        }
+    }
+}
+
+struct Clock {
+    due: Instant,
+    time: String,
+    date: String,
+}
+
+impl Clock {
+    fn new(now: Instant) -> Self {
+        Self {
+            due: now,
+            time: String::with_capacity(8),
+            date: String::with_capacity(10),
+        }
+    }
+
+    fn update(&mut self, now: Instant) {
+        let local = Local::now();
+        self.time.clear();
+        self.date.clear();
+        let _ = write!(self.time, "{}", local.format("%H:%M:%S"));
+        let _ = write!(self.date, "{}", local.format("%Y-%m-%d"));
+        self.due = now + Duration::from_secs(1);
+    }
+}
+
+struct Notice {
+    text: String,
+    until: Instant,
+}
+
+impl Notice {
+    fn new(now: Instant, initial: Option<&str>) -> Self {
+        Self {
+            text: initial.unwrap_or("").into(),
+            until: now + Duration::from_secs(4),
+        }
+    }
+
+    fn print(&mut self, message: std::fmt::Arguments<'_>) {
+        self.text.clear();
+        let _ = self.text.write_fmt(message);
+        self.until = Instant::now() + Duration::from_millis(1700);
+    }
+
+    fn set(&mut self, message: &str) {
+        self.print(format_args!("{message}"));
+    }
+
+    fn expire(&mut self, now: Instant) -> bool {
+        if !self.text.is_empty() && now >= self.until {
+            self.text.clear();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct Pacing {
+    mode: FrameRate,
+    target: u32,
+    measured: u32,
+    since: Instant,
+    frames: u32,
+    slow: u32,
+    work: Duration,
+    pressure: u8,
+    spare: u8,
+}
+
+impl Pacing {
+    fn new(mode: FrameRate, now: Instant) -> Self {
+        let target = mode.fps();
+        Self {
+            mode,
+            target,
+            measured: target,
+            since: now,
+            frames: 0,
+            slow: 0,
+            work: Duration::ZERO,
+            pressure: 0,
+            spare: 0,
+        }
+    }
+
+    fn period(&self) -> Duration {
+        Duration::from_nanos(1_000_000_000 / u64::from(self.target))
+    }
+
+    fn restart(&mut self, now: Instant) {
+        self.since = now;
+        self.frames = 0;
+        self.slow = 0;
+        self.work = Duration::ZERO;
+    }
+
+    fn frame(&mut self, now: Instant, work: Duration) -> bool {
+        self.frames += 1;
+        self.slow += u32::from(work > self.period().mul_f32(0.89));
+        self.work += work;
+        let window = now.saturating_duration_since(self.since);
+        if window < Duration::from_secs(1) {
+            return false;
+        }
+        self.measured = (self.frames as f32 / window.as_secs_f32()).round() as u32;
+        let before = self.target;
+        if self.mode == FrameRate::Adaptive {
+            let crowded = self.measured * 100 < self.target * 82 || self.slow * 5 >= self.frames;
+            let spare = self.measured * 100 >= self.target * 94
+                && self.work.as_secs_f32() / (self.frames as f32)
+                    < self.period().as_secs_f32() * 0.25;
+            self.pressure = if crowded { self.pressure + 1 } else { 0 };
+            self.spare = if spare { self.spare + 1 } else { 0 };
+            if self.pressure >= 3 {
+                self.target = (self.target / 2).max(15);
+                self.pressure = 0;
+                self.spare = 0;
+            } else if self.spare >= 9 {
+                self.target = (self.target * 2).min(60);
+                self.pressure = 0;
+                self.spare = 0;
+            }
+        }
+        self.restart(now);
+        self.target != before
+    }
 }
 
 fn draw_help(frame: &mut Frame, ascii: bool) {
@@ -234,7 +529,7 @@ fn draw_help(frame: &mut Frame, ascii: bool) {
         "C  Palette     A  Audio",
         "R  Random      T  Identity",
         "H  HUD         F  Frame rate",
-        "Space          Pause",
+        "S  Settings    Space Pause",
         "Esc            Close help",
         "Q / Ctrl+C     Quit",
     ];
@@ -253,5 +548,37 @@ fn draw_help(frame: &mut Frame, ascii: bool) {
             shade(if i == 0 { 0 } else { 4 }, 0.9),
             ascii,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_rate_responds_to_sustained_load_and_recovers_slowly() {
+        let start = Instant::now();
+        let mut pacing = Pacing::new(FrameRate::Adaptive, start);
+        for frame in 1..=110 {
+            pacing.frame(
+                start + Duration::from_millis(frame * 30),
+                Duration::from_millis(18),
+            );
+        }
+        assert_eq!(pacing.target, 30);
+        for frame in 111..=315 {
+            pacing.frame(
+                start + Duration::from_millis(frame * 30),
+                Duration::from_millis(1),
+            );
+        }
+        assert_eq!(pacing.target, 30);
+        for frame in 316..=465 {
+            pacing.frame(
+                start + Duration::from_millis(frame * 30),
+                Duration::from_millis(1),
+            );
+        }
+        assert_eq!(pacing.target, 60);
     }
 }
