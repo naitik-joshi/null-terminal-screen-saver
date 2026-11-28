@@ -56,6 +56,11 @@ impl Frame {
         self.clear();
     }
 
+    #[cfg(test)]
+    pub fn occupied(&self) -> usize {
+        self.cells.iter().filter(|cell| **cell != BLANK).count()
+    }
+
     pub fn clear(&mut self) {
         self.cells.fill(BLANK);
     }

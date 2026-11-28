@@ -1,3 +1,6 @@
+mod dimension;
+mod hyperspace;
+mod inferno;
 mod rain;
 mod spectrum;
 
@@ -5,6 +8,9 @@ use crate::{
     config::{Config, Mode},
     terminal::Frame,
 };
+use dimension::Dimension;
+use hyperspace::Hyperspace;
+use inferno::Inferno;
 use rain::Rain;
 use spectrum::Spectrum;
 
@@ -46,6 +52,9 @@ pub struct SceneFrame<'a> {
 pub struct Scenes {
     rain: Rain,
     spectrum: Spectrum,
+    dimension: Dimension,
+    inferno: Inferno,
+    hyperspace: Hyperspace,
 }
 
 impl Scenes {
@@ -53,6 +62,9 @@ impl Scenes {
         Self {
             rain: Rain::new(seed),
             spectrum: Spectrum::default(),
+            dimension: Dimension::default(),
+            inferno: Inferno::new(seed ^ 0xa1e7_96b3),
+            hyperspace: Hyperspace::new(seed ^ 0xe2d9_0af4),
         }
     }
 
@@ -60,7 +72,71 @@ impl Scenes {
         match ctx.config.scene {
             Mode::Identity => self.rain.draw(frame, ctx, true),
             Mode::Spectrum => self.spectrum.draw(frame, ctx),
-            _ => self.rain.draw(frame, ctx, false),
+            Mode::Rain => self.rain.draw(frame, ctx, false),
+            Mode::Dimension => self.dimension.draw(frame, ctx),
+            Mode::Inferno => self.inferno.draw(frame, ctx),
+            Mode::Hyperspace => self.hyperspace.draw(frame, ctx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::{SpectrumStyle, step},
+        identity::Typography,
+    };
+
+    #[test]
+    fn scenes_survive_resizes_and_draw_both_with_and_without_audio() {
+        let mut scenes = Scenes::new(82);
+        let mut typography = Typography::default();
+        let mut frame = Frame::new(1, 1);
+        let reactive = Signal {
+            bands: [0.48; crate::audio::BANDS],
+            presence: 0.9,
+            bass: 0.6,
+            mids: 0.4,
+            treble: 0.3,
+            energy: 0.4,
+            beat: 0.5,
+        };
+        for index in 0..6 {
+            let mut config = Config {
+                scene: step(Mode::Identity, index),
+                ..Config::default()
+            };
+            for (style, (w, h)) in [
+                (SpectrumStyle::Bars, (1, 1)),
+                (SpectrumStyle::Radial, (88, 25)),
+                (SpectrumStyle::Mirror, (14, 4)),
+                (SpectrumStyle::Bars, (180, 49)),
+            ] {
+                config.spectrum = style;
+                frame.resize(w, h);
+                for (i, audio) in [Signal::default(), reactive].into_iter().enumerate() {
+                    frame.clear();
+                    scenes.draw(
+                        &mut frame,
+                        &SceneFrame {
+                            dt: 1.0 / 30.0,
+                            time: i as f32 * 0.5,
+                            config: &config,
+                            audio,
+                            mouse: Some((1, 1)),
+                        },
+                    );
+                    typography.draw(&mut frame, config.scene, &config, 1.0, audio.energy, "");
+                    if w >= 88 {
+                        assert!(
+                            frame.occupied() > 50,
+                            "scene {:?} / {style:?}",
+                            config.scene
+                        );
+                    }
+                }
+            }
         }
     }
 }
