@@ -93,6 +93,8 @@ mod tests {
         let mut config = Config {
             scene: Mode::Spectrum,
             cycle: false,
+            spectrum: SpectrumStyle::Mirror,
+            variant_seconds: 10,
             ..Config::default()
         };
         let mut cycle = Cycle::default();

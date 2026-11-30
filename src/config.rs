@@ -199,7 +199,7 @@ impl Default for Identity {
             secondary: String::new(),
             layout: Layout::Auto,
             visible: true,
-            date: false,
+            date: true,
         }
     }
 }
@@ -248,8 +248,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            scene: Mode::Identity,
-            theme: Palette::Acid,
+            scene: Mode::Spectrum,
+            theme: Palette::MochaDark,
             extended_palettes: false,
             fps: FrameRate::Smooth,
             audio: true,
@@ -257,19 +257,19 @@ impl Default for Config {
             sensitivity: 100,
             audio_input: AudioInput::Auto,
             loopback_device: String::new(),
-            intensity: 55,
+            intensity: 80,
             cycle: true,
-            cycle_seconds: 30,
+            cycle_seconds: 45,
             variant_cycle: true,
-            variant_seconds: 10,
-            showcase: false,
+            variant_seconds: 20,
+            showcase: true,
             shuffle: false,
             hud: false,
-            show_fps: false,
-            clock: false,
-            clock_style: ClockStyle::Compact,
-            clock_format: ClockFormat::Hour24,
-            clock_seconds: false,
+            show_fps: true,
+            clock: true,
+            clock_style: ClockStyle::Large,
+            clock_format: ClockFormat::Hour12,
+            clock_seconds: true,
             date_style: DateStyle::Weekday,
             information_layout: Layout::Auto,
             battery: false,
@@ -279,8 +279,8 @@ impl Default for Config {
             mouse: true,
             exit_on_input: false,
             ascii: false,
-            spectrum: SpectrumStyle::Mirror,
-            spectrum_color: SpectrumColor::Global,
+            spectrum: SpectrumStyle::Ribbon,
+            spectrum_color: SpectrumColor::Frequency,
             spectrum_palette: SpectrumPalette::Global,
             dimension: DimensionObject::Auto,
             identity: Identity::default(),
@@ -558,7 +558,7 @@ mod tests {
             parse(b"theme = 'purple'\nintensity = 200\n[identity]\ntext = 'Station 7'").unwrap();
         assert_eq!(config.theme, Palette::Purple);
         assert_eq!(config.intensity, 100);
-        assert_eq!(config.scene, Mode::Identity);
+        assert_eq!(config.scene, Mode::Spectrum);
         assert_eq!(config.identity.text, "Station 7");
         assert!(config.identity.visible);
         assert_eq!(sanitize("A\u{1b}[31m\n\u{202e}B"), "A[31mB");
@@ -571,7 +571,7 @@ mod tests {
         assert!(!config.cycle && config.clock && !config.mouse);
         assert_eq!(config.cycle_seconds, 45);
         assert_eq!(config.identity.subtitle, "STATION 7");
-        assert!(!config.weather && !config.show_fps);
+        assert!(!config.weather && config.show_fps);
     }
 
     #[test]

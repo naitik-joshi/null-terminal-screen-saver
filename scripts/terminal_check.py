@@ -116,7 +116,7 @@ def check_fullscreen_backpressure(binary, env):
 
 
 def check_variants(binary, env, path):
-    path.write_text("variant_cycle = false\n")
+    path.write_text("variant_cycle = false\nspectrum = 'mirror'\n")
     with Session(binary, ["spectrum", "--no-audio"], env) as app:
         app.until(ENTER)
         app.send(b"V")
@@ -139,7 +139,7 @@ def check_settings(binary, env, path):
         app.until(b"Settings saved")
         app.quit_with()
     config = tomllib.loads(path.read_text())
-    assert config["scene"] == "identity" and config["theme"] == "acid" and config["audio"]
+    assert config["scene"] == "spectrum" and config["theme"] == "mocha-dark" and config["audio"]
     assert config["identity"]["text"] == "STATION-7"
 
     with Session(binary, ["--settings", "--no-audio"], env) as app:
@@ -166,8 +166,12 @@ def check_settings(binary, env, path):
         app.until(b"Settings saved")
         app.quit_with()
     restored = tomllib.loads(path.read_text())
-    assert restored["cycle"] and restored["cycle_seconds"] == 30
-    assert restored["identity"]["text"] == "NULL"
+    assert restored["cycle"] and restored["cycle_seconds"] == 45
+    assert restored["identity"] == dict(text="NULL", subtitle="", secondary="", date=True, visible=True, layout="auto")
+    assert restored["variant_cycle"] and restored["variant_seconds"] == 20 and restored["showcase"]
+    assert restored["spectrum"] == "ribbon" and restored["spectrum_color"] == "frequency"
+    assert restored["clock"] and restored["clock_style"] == "large" and restored["clock_format"] == "hour12"
+    assert restored["clock_seconds"] and restored["show_fps"] and restored["intensity"] == 80
 
     invalid = b"broken = [\xff"
     path.write_bytes(invalid)
