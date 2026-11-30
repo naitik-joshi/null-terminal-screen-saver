@@ -43,8 +43,59 @@ choices!(Palette {
     Mocha,
     Macchiato,
     Frappe,
-    Latte
+    Latte,
+    MochaDark,
+    Ember,
+    Glacier
 });
+impl Palette {
+    pub const FLAGSHIP: [Self; 6] = [
+        Self::Acid,
+        Self::MochaDark,
+        Self::Matrix,
+        Self::Ember,
+        Self::Glacier,
+        Self::Mono,
+    ];
+
+    pub fn cycle(self, direction: isize, extended: bool) -> Self {
+        if extended {
+            return step(self, direction);
+        }
+        let current = Self::FLAGSHIP.iter().position(|&theme| theme == self);
+        current.map_or_else(
+            || {
+                if direction < 0 {
+                    Self::Mono
+                } else {
+                    Self::Acid
+                }
+            },
+            |index| Self::FLAGSHIP[(index as isize + direction).rem_euclid(6) as usize],
+        )
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Acid => "Acid",
+            Self::Matrix => "Matrix",
+            Self::Mono => "Mono",
+            Self::Amber => "Amber",
+            Self::Cyberpunk => "Cyberpunk",
+            Self::Purple => "Purple",
+            Self::Ice => "Ice",
+            Self::Rgb => "RGB",
+            Self::Mocha => "Mocha",
+            Self::Macchiato => "Macchiato",
+            Self::Frappe => "Frappé",
+            Self::Latte => "Latte",
+            Self::MochaDark => "Mocha Dark",
+            Self::Ember => "Ember",
+            Self::Glacier => "Glacier",
+        }
+    }
+}
+
 choices!(Layout {
     Auto,
     Center,
@@ -151,6 +202,7 @@ impl Default for Identity {
 pub struct Config {
     pub scene: Mode,
     pub theme: Palette,
+    pub extended_palettes: bool,
     pub fps: FrameRate,
     pub audio: bool,
     pub audio_setup: bool,
@@ -191,6 +243,7 @@ impl Default for Config {
         Self {
             scene: Mode::Identity,
             theme: Palette::Acid,
+            extended_palettes: false,
             fps: FrameRate::Smooth,
             audio: true,
             audio_setup: false,
@@ -505,6 +558,18 @@ mod tests {
         assert_eq!(config.cycle_seconds, 45);
         assert_eq!(config.identity.subtitle, "STATION 7");
         assert!(!config.weather && !config.show_fps);
+    }
+
+    #[test]
+    fn flagship_cycle_preserves_legacy_palette_identifiers() {
+        assert_eq!(Palette::Acid.cycle(1, false), Palette::MochaDark);
+        assert_eq!(Palette::Acid.cycle(-1, false), Palette::Mono);
+        assert_eq!(Palette::Mocha.cycle(1, true), Palette::Macchiato);
+        assert_eq!(parse(b"theme = 'mocha'").unwrap().theme, Palette::Mocha);
+        assert_eq!(
+            parse(b"scene = 'hyperspace'").unwrap().scene,
+            Mode::Singularity
+        );
     }
 
     #[test]

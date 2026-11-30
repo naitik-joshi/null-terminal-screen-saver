@@ -351,8 +351,8 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                             notice.print(format_args!("Intensity {}%", config.intensity));
                         }
                         KeyCode::Char('c') => {
-                            config.theme = step(config.theme, 1);
-                            notice.print(format_args!("{:?} palette", config.theme));
+                            config.theme = config.theme.cycle(1, config.extended_palettes);
+                            notice.print(format_args!("{} palette", config.theme.name()));
                         }
                         KeyCode::Char('a') => {
                             config.audio = !config.audio;
@@ -479,9 +479,19 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
 fn scene_palette(config: &Config) -> (Palette, Option<Mode>, Option<Palette>) {
     let (palette, scene) = match (config.theme, config.scene) {
         (Palette::Acid, Mode::Inferno) => (Palette::Amber, None),
-        (Palette::Mocha | Palette::Macchiato | Palette::Frappe | Palette::Latte, scene) => {
-            (config.theme, Some(scene))
+        (Palette::Acid, scene @ (Mode::Orbit | Mode::Galaxy | Mode::Singularity)) => {
+            (Palette::Acid, Some(scene))
         }
+        (
+            Palette::Mocha
+            | Palette::MochaDark
+            | Palette::Macchiato
+            | Palette::Frappe
+            | Palette::Latte
+            | Palette::Ember
+            | Palette::Glacier,
+            scene,
+        ) => (config.theme, Some(scene)),
         _ => (config.theme, None),
     };
     let accents = if config.scene == Mode::Spectrum {

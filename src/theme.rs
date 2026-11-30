@@ -76,9 +76,9 @@ pub fn spectrum_accents(colors: SpectrumColor, preset: SpectrumPalette) -> Optio
     match preset {
         SpectrumPalette::Global if colors == SpectrumColor::Rainbow => Some(Palette::Rgb),
         SpectrumPalette::Global => None,
-        SpectrumPalette::Catppuccin => Some(Palette::Mocha),
-        SpectrumPalette::Cool => Some(Palette::Ice),
-        SpectrumPalette::Warm => Some(Palette::Amber),
+        SpectrumPalette::Catppuccin => Some(Palette::MochaDark),
+        SpectrumPalette::Cool => Some(Palette::Glacier),
+        SpectrumPalette::Warm => Some(Palette::Ember),
         SpectrumPalette::Mono => Some(Palette::Mono),
     }
 }
@@ -89,6 +89,38 @@ fn swatches(
 ) -> (Rgb, [Rgb; BASE_LANES], [Color; BASE_LANES]) {
     let mut backdrop = DARK;
     let (tones, basic) = match palette {
+        Palette::Acid if scene == Some(Mode::Orbit) => (
+            [
+                (255, 201, 89),
+                (102, 230, 188),
+                (248, 147, 112),
+                (115, 162, 250),
+                (255, 246, 210),
+            ],
+            [
+                Color::Yellow,
+                Color::Cyan,
+                Color::Red,
+                Color::Blue,
+                Color::White,
+            ],
+        ),
+        Palette::Acid if scene == Some(Mode::Singularity) => (
+            [
+                (255, 185, 86),
+                (112, 230, 205),
+                (249, 103, 112),
+                (109, 149, 226),
+                (255, 242, 205),
+            ],
+            [
+                Color::Yellow,
+                Color::Cyan,
+                Color::Red,
+                Color::Blue,
+                Color::White,
+            ],
+        ),
         Palette::Acid => (
             [
                 (216, 255, 70),
@@ -217,7 +249,83 @@ fn swatches(
                 Color::Magenta,
             ],
         ),
-        Palette::Mocha | Palette::Macchiato | Palette::Frappe | Palette::Latte => {
+        Palette::Ember => {
+            backdrop = (15, 9, 12);
+            let tones = match scene {
+                Some(Mode::Rain) => [
+                    (244, 155, 61),
+                    (191, 79, 48),
+                    (252, 219, 129),
+                    (128, 54, 67),
+                    (255, 238, 192),
+                ],
+                Some(Mode::Galaxy) => [
+                    (255, 198, 115),
+                    (236, 125, 90),
+                    (211, 67, 88),
+                    (161, 87, 133),
+                    (255, 232, 200),
+                ],
+                _ => [
+                    (255, 176, 74),
+                    (238, 105, 53),
+                    (223, 63, 64),
+                    (250, 214, 120),
+                    (255, 240, 197),
+                ],
+            };
+            (
+                tones,
+                [
+                    Color::Yellow,
+                    Color::Red,
+                    Color::Red,
+                    Color::Yellow,
+                    Color::White,
+                ],
+            )
+        }
+        Palette::Glacier => {
+            backdrop = (6, 12, 22);
+            let tones = match scene {
+                Some(Mode::Inferno) => [
+                    (97, 180, 253),
+                    (81, 109, 236),
+                    (112, 93, 216),
+                    (122, 241, 247),
+                    (219, 252, 255),
+                ],
+                Some(Mode::Galaxy) => [
+                    (120, 210, 244),
+                    (98, 153, 252),
+                    (168, 129, 237),
+                    (112, 111, 210),
+                    (231, 248, 255),
+                ],
+                _ => [
+                    (111, 215, 254),
+                    (82, 160, 251),
+                    (109, 240, 224),
+                    (142, 146, 248),
+                    (224, 248, 255),
+                ],
+            };
+            (
+                tones,
+                [
+                    Color::Cyan,
+                    Color::Blue,
+                    Color::Cyan,
+                    Color::Blue,
+                    Color::White,
+                ],
+            )
+        }
+        Palette::Mocha
+        | Palette::MochaDark
+        | Palette::Macchiato
+        | Palette::Frappe
+        | Palette::Latte => {
             let (background, tones) = catppuccin::colors(palette, scene);
             backdrop = background;
             (

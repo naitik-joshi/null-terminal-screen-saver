@@ -13,6 +13,7 @@ use crate::{
 enum Field {
     Scene,
     Theme,
+    ExtendedPalettes,
     Title,
     Subtitle,
     Secondary,
@@ -59,6 +60,7 @@ const FIELDS: &[Field] = &[
     Field::Secondary,
     Field::Layout,
     Field::Visible,
+    Field::ExtendedPalettes,
     Field::Intensity,
     Field::Cycle,
     Field::Interval,
@@ -108,6 +110,7 @@ impl Field {
             | Self::Showcase
             | Self::Shuffle => "Animations",
             Self::Theme
+            | Self::ExtendedPalettes
             | Self::Title
             | Self::Subtitle
             | Self::Secondary
@@ -136,6 +139,7 @@ impl Field {
         match self {
             Self::Scene => "Default scene",
             Self::Theme => "Palette",
+            Self::ExtendedPalettes => "Extended palettes",
             Self::Title => "Identity",
             Self::Subtitle => "Subtitle",
             Self::Secondary => "Secondary text",
@@ -181,7 +185,8 @@ impl Field {
         };
         match self {
             Self::Scene => config.scene = step(config.scene, direction),
-            Self::Theme => config.theme = step(config.theme, direction),
+            Self::Theme => config.theme = config.theme.cycle(direction, config.extended_palettes),
+            Self::ExtendedPalettes => config.extended_palettes = !config.extended_palettes,
             Self::Layout => config.identity.layout = step(config.identity.layout, direction),
             Self::Visible => config.identity.visible = !config.identity.visible,
             Self::Date => config.identity.date = !config.identity.date,
@@ -247,7 +252,8 @@ impl Field {
         let on = |value| if value { "On" } else { "Off" };
         match self {
             Self::Scene => out.push_str(config.scene.name()),
-            Self::Theme => display_choice(config.theme, out),
+            Self::Theme => out.push_str(config.theme.name()),
+            Self::ExtendedPalettes => out.push_str(on(config.extended_palettes)),
             Self::Title => out.push_str(&config.identity.text),
             Self::Subtitle => out.push_str(&config.identity.subtitle),
             Self::Secondary => out.push_str(&config.identity.secondary),
@@ -389,6 +395,7 @@ impl Settings {
         changed!(
             scene,
             theme,
+            extended_palettes,
             identity.layout,
             identity.visible,
             identity.date,
