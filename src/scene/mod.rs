@@ -122,7 +122,7 @@ mod tests {
                             mouse: None,
                         },
                     );
-                    typography.draw(&mut frame, mode, &config, time, audio.energy, "");
+                    typography.draw(&mut frame, mode, &config, time, audio);
                 }
                 frame
             };
@@ -172,7 +172,7 @@ mod tests {
                             mouse: Some((1, 1)),
                         },
                     );
-                    typography.draw(&mut frame, config.scene, &config, 1.0, audio.energy, "");
+                    typography.draw(&mut frame, config.scene, &config, 1.0, audio);
                     if w >= 88 {
                         assert!(
                             frame.occupied() > 50,

@@ -61,6 +61,12 @@ choices!(AudioInput {
     Pulse,
     Loopback
 });
+choices!(DimensionObject {
+    Auto,
+    Torus,
+    Sphere,
+    Cube
+});
 choices!(SpectrumStyle {
     Mirror,
     Bars,
@@ -140,6 +146,7 @@ pub struct Config {
     pub exit_on_input: bool,
     pub ascii: bool,
     pub spectrum: SpectrumStyle,
+    pub dimension: DimensionObject,
     pub identity: Identity,
 }
 
@@ -170,6 +177,7 @@ impl Default for Config {
             exit_on_input: false,
             ascii: false,
             spectrum: SpectrumStyle::Mirror,
+            dimension: DimensionObject::Auto,
             identity: Identity::default(),
         }
     }
@@ -302,6 +310,9 @@ pub struct Cli {
     fps: Option<String>,
     #[arg(long, global = true, value_enum)]
     theme: Option<Palette>,
+    /// Select a Dimension object.
+    #[arg(long, global = true, value_enum)]
+    object: Option<DimensionObject>,
     /// Run without starting the audio backend.
     #[arg(long, global = true)]
     no_audio: bool,
@@ -348,6 +359,9 @@ impl Cli {
         }
         if let Some(theme) = self.theme {
             config.theme = theme;
+        }
+        if let Some(object) = self.object {
+            config.dimension = object;
         }
         config.audio &= !self.no_audio;
         if self.audio_setup {

@@ -46,6 +46,7 @@ const DARK: Rgb = (7, 10, 14);
 pub struct Colors {
     keys: [u8; LEVELS + 1],
     foreground: [Vec<u8>; LEVELS + 1],
+    papers: [Vec<u8>; LEVELS + 1],
     pub background: Vec<u8>,
 }
 
@@ -264,15 +265,29 @@ impl Colors {
                 Vec::new()
             }
         });
+        let papers = std::array::from_fn(|index| {
+            if index == 0 {
+                sgr(background, true)
+            } else if keys[index] as usize == index {
+                sgr(entries[index], true)
+            } else {
+                Vec::new()
+            }
+        });
         Self {
             keys,
             foreground,
+            papers,
             background: sgr(background, true),
         }
     }
 
     pub fn key(&self, id: u8) -> u8 {
         self.keys[id as usize]
+    }
+
+    pub fn paper(&self, key: u8) -> &[u8] {
+        &self.papers[key as usize]
     }
 
     pub fn foreground(&self, key: u8) -> &[u8] {

@@ -24,6 +24,7 @@ enum Field {
     Audio,
     Sensitivity,
     Spectrum,
+    Dimension,
     Cycle,
     Interval,
     Shuffle,
@@ -41,7 +42,7 @@ enum Field {
     Restore,
 }
 
-const FIELDS: [Field; 28] = [
+const FIELDS: [Field; 29] = [
     Field::Scene,
     Field::Theme,
     Field::Title,
@@ -54,6 +55,7 @@ const FIELDS: [Field; 28] = [
     Field::Interval,
     Field::Shuffle,
     Field::Spectrum,
+    Field::Dimension,
     Field::Audio,
     Field::Sensitivity,
     Field::Clock,
@@ -78,6 +80,7 @@ impl Field {
             Self::Scene
             | Self::Intensity
             | Self::Spectrum
+            | Self::Dimension
             | Self::Cycle
             | Self::Interval
             | Self::Shuffle => "Animations",
@@ -117,6 +120,7 @@ impl Field {
             Self::Audio => "System audio",
             Self::Sensitivity => "Audio sensitivity",
             Self::Spectrum => "Spectrum style",
+            Self::Dimension => "Dimension object",
             Self::Cycle => "Cycle scenes",
             Self::Interval => "Cycle interval",
             Self::Shuffle => "Random startup",
@@ -154,6 +158,7 @@ impl Field {
                 config.sensitivity = adjust(i32::from(config.sensitivity), 5, 25, 250) as u8
             }
             Self::Spectrum => config.spectrum = step(config.spectrum, direction),
+            Self::Dimension => config.dimension = step(config.dimension, direction),
             Self::Cycle => config.cycle = !config.cycle,
             Self::Interval => {
                 config.cycle_seconds = adjust(i32::from(config.cycle_seconds), 5, 5, 3600) as u16
@@ -210,6 +215,7 @@ impl Field {
                 let _ = write!(out, "{}%", config.sensitivity);
             }
             Self::Spectrum => display_choice(config.spectrum, out),
+            Self::Dimension => display_choice(config.dimension, out),
             Self::Cycle => out.push_str(on(config.cycle)),
             Self::Interval => {
                 let _ = write!(out, "{} s", config.cycle_seconds);
@@ -323,6 +329,7 @@ impl Settings {
             audio_setup,
             sensitivity,
             spectrum,
+            dimension,
             cycle,
             cycle_seconds,
             shuffle,

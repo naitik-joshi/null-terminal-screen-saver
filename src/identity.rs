@@ -1,4 +1,5 @@
 use crate::{
+    audio::Signal,
     config::{Config, Layout, Mode},
     scene::hash,
     terminal::Frame,
@@ -72,9 +73,9 @@ impl Typography {
             .sum::<usize>()
             - TRACKING;
         let available = (w * 84 / 100).max(w - 30).min(w - 4).max(0);
-        let aspect = 1.92;
+        let aspect = 1.96;
         let width_per_row = aspect * source_width as f32 / MASK_HEIGHT as f32;
-        let rows = ((h as f32 * 0.45)
+        let rows = ((h as f32 * 0.49)
             .min(30.0)
             .min(available as f32 / width_per_row)) as i32;
         if rows < 8 {
@@ -116,15 +117,7 @@ impl Typography {
         }
     }
 
-    pub fn draw(
-        &mut self,
-        f: &mut Frame,
-        mode: Mode,
-        config: &Config,
-        time: f32,
-        energy: f32,
-        clock: &str,
-    ) {
+    pub fn draw(&mut self, f: &mut Frame, mode: Mode, config: &Config, time: f32, audio: Signal) {
         let id = &config.identity;
         if !id.visible {
             return;
@@ -141,7 +134,6 @@ impl Typography {
         let lines = [
             (id.subtitle.as_str(), shade(0, 0.68)),
             (id.secondary.as_str(), shade(1, 0.62)),
-            (if id.date { clock } else { "" }, shade(4, 0.53)),
         ];
         let extra = lines
             .iter()
@@ -211,43 +203,65 @@ impl Typography {
         }
         if large {
             f.erase(title_x - 1, y, title_width + 2, title_h);
-            let beat = (time * 4.0) as u32;
-            let cycle = time % 11.0;
-            let glitch = (8.64..9.04).contains(&cycle) || energy > 0.72;
-            let tear = (title_h as f32 * ((cycle - 8.64) * 2.4).clamp(0.0, 1.0)) as i32;
+            let sweep = ((time * 0.21).fract() * (title_h + 13) as f32) - 5.0;
+            let episode = ((time + 1.7) % 9.8 - 8.92).max(0.0);
+            let burst = (1.0 - (episode - 0.30).abs() * 3.2).clamp(0.0, 1.0);
+            let displacement = burst.max(audio.beat * 0.83);
+            let seam = ((episode * 1.62 + 0.19) * title_h as f32) as i32;
+            let slip = (displacement * 4.0).round() as i32;
+            let seed = (time * 4.0) as u32;
             for point in &self.points {
-                if glitch && (point.y - tear).abs() <= 1 && point.grain % 5 < 3 {
-                    let x = title_x + point.x;
-                    let row = y + point.y;
-                    f.put(x - 2, row, ':', shade(3, 0.81));
-                    f.put(x + 2, row, '+', shade(2, 0.78));
+                let scan =
+                    (1.0 - (point.y as f32 - sweep + point.x as f32 * 0.017).abs() * 0.49).max(0.0);
+                let focus = (point.y - seam).abs() <= 1 && slip > 0;
+                let x = title_x + point.x;
+                let row = y + point.y;
+                if focus && point.grain % 4 == 0 {
+                    f.put(x - slip * 2, row, '·', shade(3, 0.45 + displacement * 0.38));
+                    f.put(x + slip * 2, row, '+', shade(2, 0.46 + displacement * 0.47));
                 }
-            }
-            for point in &self.points {
-                let edge = point.coverage < 12;
-                let grain = if point.grain % 19 == beat % 19 {
-                    hash(point.grain ^ beat)
+                let grain = if scan > 0.61 && point.grain % 15 == seed % 15 {
+                    hash(point.grain ^ seed)
                 } else {
                     point.grain
                 };
+                let normalized = point.y as f32 / (title_h - 1) as f32;
+                let edge = point.coverage < 11;
                 let (symbols, lane, light): (&[u8], usize, f32) = if edge {
                     (
-                        b":+*/" as &[u8],
-                        if point.y * 3 > title_h * 2 { 0 } else { 1 },
-                        0.34 + f32::from(point.coverage) * 0.049,
+                        b".:*/+",
+                        if normalized > 0.53 { 0 } else { 1 },
+                        0.31 + f32::from(point.coverage) * 0.047,
                     )
-                } else if point.y * 5 >= title_h * 3 {
-                    (b"B8M0H", 0, 0.76)
-                } else if point.grain % 11 == 0 || point.y * 5 < title_h {
-                    (b"B8M0H", 1, 0.84)
+                } else if normalized > 0.64 {
+                    (b"N%0HX8", 0, 0.73)
+                } else if normalized < 0.28 || point.grain % 12 == 0 {
+                    (b"BX8H0N", 1, 0.85)
                 } else {
-                    (b"B8M0H", 4, 0.94)
+                    (b"%B8M#H00", 4, 0.91)
+                };
+                let grain_shade = if grain % 17 == 0 { 0.12 } else { 0.0 };
+                let onset = if time < 0.64 {
+                    (0.58 + time * 1.56 - normalized * 0.46).clamp(0.22, 1.0)
+                } else {
+                    1.0
                 };
                 f.put(
-                    title_x + point.x,
-                    y + point.y,
+                    x + if focus && point.y == seam { slip } else { 0 },
+                    row,
                     symbols[grain as usize % symbols.len()] as char,
-                    shade(lane, light + energy * 0.14),
+                    shade(
+                        if scan > 0.85 && audio.treble > 0.37 {
+                            2
+                        } else {
+                            lane
+                        },
+                        (light - grain_shade
+                            + scan * (0.09 + audio.treble * 0.30)
+                            + audio.energy * 0.19
+                            + audio.mids * 0.08)
+                            * onset,
+                    ),
                 );
             }
         } else {
@@ -289,7 +303,7 @@ impl Typography {
             };
             let line_w = (f.w * 82 / 100).min(240);
             let x0 = (f.w - line_w) / 2;
-            let phase = (time / 6.7).fract();
+            let phase = (time / 6.7 + audio.bass * 0.052).fract();
             let eased = phase * phase * (3.0 - 2.0 * phase);
             let pulse = (eased * (line_w - 1) as f32).round() as i32;
             let track = if config.ascii { '-' } else { '─' };
@@ -305,7 +319,7 @@ impl Typography {
                         track,
                         shade(
                             0,
-                            0.85 - distance as f32 / tail as f32 * 0.52 + energy * 0.13,
+                            0.85 - distance as f32 / tail as f32 * 0.52 + audio.beat * 0.22,
                         ),
                     )
                 } else if i == 0 || i == line_w - 1 || i == line_w / 2 {

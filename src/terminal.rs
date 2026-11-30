@@ -23,11 +23,13 @@ use crate::{
 pub struct Cell {
     pub glyph: char,
     pub ink: u8,
+    paper: u8,
 }
 
 const BLANK: Cell = Cell {
     glyph: ' ',
     ink: INK,
+    paper: INK,
 };
 
 pub struct Frame {
@@ -73,8 +75,19 @@ impl Frame {
             self.cells[(y * self.w + x) as usize] = if glyph == ' ' || ink == INK {
                 BLANK
             } else {
-                Cell { glyph, ink }
+                Cell {
+                    glyph,
+                    ink,
+                    paper: INK,
+                }
             };
+        }
+    }
+
+    pub fn halves(&mut self, x: i32, y: i32, upper: u8, lower: u8) {
+        let cell = half_cell(upper, lower);
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.cells[(y * self.w + x) as usize] = cell;
         }
     }
 
@@ -116,17 +129,46 @@ impl Frame {
             let distance = (y as f32 - center).abs() / (center + 1.0);
             let reveal = progress * 1.45 - distance * 0.72;
             for (cell, old) in row.iter_mut().zip(&outgoing.cells[y * self.w as usize..]) {
-                if reveal < 0.0 {
+                let opacity = if reveal < 0.0 {
                     *cell = *old;
-                    cell.ink = fade(cell.ink, 1.0 - progress * 0.7);
-                } else if reveal < 0.22 {
-                    cell.ink = fade(cell.ink, reveal / 0.22);
-                }
-                if cell.ink == INK {
+                    1.0 - progress * 0.7
+                } else {
+                    (reveal / 0.22).min(1.0)
+                };
+                cell.ink = fade(cell.ink, opacity);
+                if cell.paper != INK {
+                    *cell = half_cell(cell.ink, fade(cell.paper, opacity));
+                } else if cell.ink == INK {
                     *cell = BLANK;
                 }
             }
         }
+    }
+}
+
+fn half_cell(upper: u8, lower: u8) -> Cell {
+    match (upper, lower) {
+        (INK, INK) => BLANK,
+        (INK, lower) => Cell {
+            glyph: '▄',
+            ink: lower,
+            paper: INK,
+        },
+        (upper, INK) => Cell {
+            glyph: '▀',
+            ink: upper,
+            paper: INK,
+        },
+        (upper, lower) if upper == lower => Cell {
+            glyph: '█',
+            ink: upper,
+            paper: INK,
+        },
+        (upper, lower) => Cell {
+            glyph: '▀',
+            ink: upper,
+            paper: lower,
+        },
     }
 }
 
@@ -437,7 +479,7 @@ pub struct Renderer {
     bytes: Vec<u8>,
     invalid: bool,
     sync: bool,
-    last_ink: u8,
+    last_color: (u8, u8),
     offset: usize,
     origin: (u16, u16),
     ceiling: u64,
@@ -456,7 +498,7 @@ impl Renderer {
             bytes: Vec::with_capacity(32 * 1024),
             invalid: true,
             sync: sync_supported(),
-            last_ink: INK,
+            last_color: (INK, INK),
             offset: 0,
             origin: viewport_origin(w, h),
             ceiling: output_budget(w, h),
@@ -519,7 +561,6 @@ impl Renderer {
             }
             end
         };
-        let attempted = end - self.offset;
         let written = terminal.output.write(&self.bytes[self.offset..end])?;
         self.offset += written;
         self.credit -= written as f64;
@@ -527,17 +568,22 @@ impl Renderer {
         if self.offset == self.bytes.len() {
             self.stats.completed += 1;
         }
-        if written < attempted {
+        if written == 0 {
             self.stats.stalls += 1;
             self.blocked = self.blocked.saturating_add(1);
-            if self.blocked >= 3 {
+            if self.blocked >= 5 {
                 self.rate = (self.rate * 3 / 4).max(self.ceiling / 4);
             }
-            self.write_due = now + RETRY * u32::from(self.blocked.clamp(1, 3));
+            self.write_due = now
+                + if self.blocked < 5 {
+                    Duration::from_millis(1)
+                } else {
+                    RETRY
+                };
         } else {
             self.blocked = 0;
             self.rate = (self.rate + written as u64 / 2).min(self.ceiling);
-            self.write_due = now + Duration::from_millis(1);
+            self.write_due = now + Duration::from_micros(350);
         }
         Ok(())
     }
@@ -567,7 +613,7 @@ impl Renderer {
         }
         let start = self.bytes.len();
         if self.invalid {
-            self.last_ink = INK;
+            self.last_color = (INK, INK);
             self.bytes.extend_from_slice(&colors.background);
             append_ansi(&mut self.bytes, Clear(ClearType::All));
             self.previous.clear();
@@ -580,11 +626,16 @@ impl Renderer {
             let range = y * w..(y + 1) * w;
             let next = &frame.cells[range.clone()];
             let prev = &self.previous.cells[range.clone()];
+            let trailing = next
+                .iter()
+                .rposition(|cell| *cell != BLANK)
+                .map_or(0, |x| x + 1);
             let mut first = w;
             let mut end = 0;
             for (x, (cell, old)) in next.iter().zip(prev).enumerate() {
                 dirty[x] = cell.glyph != old.glyph
-                    || (cell.ink != old.ink && colors.key(cell.ink) != colors.key(old.ink));
+                    || (cell.ink != old.ink && colors.key(cell.ink) != colors.key(old.ink))
+                    || (cell.paper != old.paper && colors.key(cell.paper) != colors.key(old.paper));
                 if dirty[x] {
                     first = first.min(x);
                     end = x + 1;
@@ -607,7 +658,16 @@ impl Renderer {
                     append_ansi(&mut self.bytes, MoveTo(absolute, row));
                 }
                 while x < end {
-                    push_cell(&mut self.bytes, &mut self.last_ink, next[x], colors);
+                    if x >= trailing && end - x > 5 {
+                        if self.last_color.1 != INK {
+                            self.bytes.extend_from_slice(&colors.background);
+                            self.last_color.1 = INK;
+                        }
+                        append_ansi(&mut self.bytes, Clear(ClearType::UntilNewLine));
+                        x = end;
+                        break;
+                    }
+                    push_cell(&mut self.bytes, &mut self.last_color, next[x], colors);
                     x += 1;
                     let gap = dirty[x..end]
                         .iter()
@@ -617,13 +677,14 @@ impl Renderer {
                         continue;
                     }
                     let next_change = x + gap;
-                    if next_change == end || !bridge(&next[x..next_change], self.last_ink, colors) {
+                    if next_change == end || !bridge(&next[x..next_change], self.last_color, colors)
+                    {
                         cursor = Some(x);
                         x = next_change;
                         break;
                     }
                     for &cell in &next[x..next_change] {
-                        push_cell(&mut self.bytes, &mut self.last_ink, cell, colors);
+                        push_cell(&mut self.bytes, &mut self.last_color, cell, colors);
                     }
                     x = next_change;
                 }
@@ -654,33 +715,56 @@ fn move_cost(gap: usize) -> usize {
     3 + digits(gap)
 }
 
-fn bridge(cells: &[Cell], mut ink: u8, colors: &Colors) -> bool {
+fn bridge(cells: &[Cell], mut state: (u8, u8), colors: &Colors) -> bool {
     let limit = move_cost(cells.len());
     let mut cost = 0;
     for &cell in cells {
-        if cell.ink != INK {
-            let key = colors.key(cell.ink);
-            if key != ink {
-                cost += colors.foreground(key).len();
-                ink = key;
-            }
-        }
+        let (ink, paper) = cell_colors(cell, state, colors);
         cost += cell.glyph.len_utf8();
+        if ink != state.0 {
+            cost += colors.foreground(ink).len();
+        }
+        if paper != state.1 {
+            cost += colors.paper(paper).len() - usize::from(ink != state.0) * 2;
+        }
         if cost >= limit {
             return false;
         }
+        state = (ink, paper);
     }
     true
 }
 
-fn push_cell(bytes: &mut Vec<u8>, ink: &mut u8, cell: Cell, colors: &Colors) {
-    if cell.ink != INK {
-        let key = colors.key(cell.ink);
-        if key != *ink {
-            bytes.extend_from_slice(colors.foreground(key));
-            *ink = key;
-        }
+fn cell_colors(cell: Cell, state: (u8, u8), colors: &Colors) -> (u8, u8) {
+    let ink = if cell.ink == INK {
+        state.0
+    } else {
+        colors.key(cell.ink)
+    };
+    (ink, colors.key(cell.paper))
+}
+
+fn push_cell(bytes: &mut Vec<u8>, state: &mut (u8, u8), cell: Cell, colors: &Colors) {
+    let (ink, paper) = cell_colors(cell, *state, colors);
+    let fg = if ink != state.0 {
+        colors.foreground(ink)
+    } else {
+        &[]
+    };
+    let bg = if paper != state.1 {
+        colors.paper(paper)
+    } else {
+        &[]
+    };
+    if !fg.is_empty() && !bg.is_empty() {
+        bytes.extend_from_slice(&fg[..fg.len() - 1]);
+        bytes.push(b';');
+        bytes.extend_from_slice(&bg[2..]);
+    } else {
+        bytes.extend_from_slice(fg);
+        bytes.extend_from_slice(bg);
     }
+    *state = (ink, paper);
     let mut glyph = [0; 4];
     bytes.extend_from_slice(cell.glyph.encode_utf8(&mut glyph).as_bytes());
 }
@@ -775,6 +859,23 @@ mod tests {
         renderer.bytes.clear();
         renderer.encode(&frame, &colors);
         assert!(renderer.bytes.is_empty());
+    }
+
+    #[test]
+    fn half_blocks_restore_the_canvas_background_before_writing_text() {
+        use crate::{config::Palette, theme::ColorMode};
+        let colors = Colors::new(Palette::Mocha, ColorMode::TrueColor, None);
+        let upper = shade(1, 1.0);
+        let lower = shade(2, 1.0);
+        let mut renderer = Renderer::new(8, 2);
+        renderer.sync = false;
+        let mut frame = Frame::new(8, 2);
+        frame.halves(0, 0, upper, lower);
+        frame.put(1, 0, 'A', upper);
+        renderer.encode(&frame, &colors);
+        let restore = ["▀".as_bytes(), colors.background.as_slice(), b"A"].concat();
+        assert!(renderer.bytes.ends_with(&restore));
+        assert_eq!(renderer.last_color.1, INK);
     }
 
     #[test]

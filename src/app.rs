@@ -159,14 +159,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 mouse,
             };
             scenes.draw(&mut frame, &context);
-            typography.draw(
-                &mut frame,
-                config.scene,
-                &config,
-                time,
-                (audio.energy * 0.65 + audio.beat * 0.35).min(1.0),
-                "",
-            );
+            typography.draw(&mut frame, config.scene, &config, time, audio);
             info.draw(&mut frame, &config);
             frame.transition(&outgoing, transition);
             transition = (transition + dt / TRANSITION_SECONDS).min(1.0);
@@ -338,6 +331,9 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                             } else {
                                 "System audio off"
                             });
+                        }
+                        KeyCode::Char('v') if config.scene == Mode::Dimension => {
+                            config.dimension = step(config.dimension, 1);
                         }
                         KeyCode::Char('r') => {
                             config.scene = step(config.scene, 1 + (rng.next() % 5) as isize)
@@ -589,6 +585,7 @@ fn draw_help(frame: &mut Frame, ascii: bool) {
         "R  Random      T  Identity",
         "H  HUD         F  Frame rate",
         "S  Settings    Space Pause",
+        "V  Object or Spectrum style",
         "Esc            Close help",
         "Q / Ctrl+C     Quit",
     ];

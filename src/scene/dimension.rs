@@ -1,6 +1,10 @@
 use std::f32::consts::{PI, TAU};
 
-use crate::{config::Palette, terminal::Frame, theme::shade};
+use crate::{
+    config::{DimensionObject, Palette},
+    terminal::Frame,
+    theme::shade,
+};
 
 use super::SceneFrame;
 
@@ -20,6 +24,8 @@ pub struct Dimension {
     theta: f32,
     phi: f32,
     age: f32,
+    material: usize,
+    morph: f32,
 }
 
 impl Dimension {
@@ -44,12 +50,27 @@ impl Dimension {
             [x * ca - z * sa, y * cb - v * sb, y * sb + v * cb]
         };
 
-        let index = (self.age / 12.0) as usize % 3;
         let phase = self.age % 12.0;
-        let blend = (phase.min(12.0 - phase) * 3.8 + 0.2).min(1.0);
+        let index = match ctx.config.dimension {
+            DimensionObject::Auto => (self.age / 12.0) as usize % 3,
+            DimensionObject::Torus => 0,
+            DimensionObject::Sphere => 1,
+            DimensionObject::Cube => 2,
+        };
+        if self.material != index {
+            self.material = index;
+            self.morph = 0.0;
+        }
+        self.morph = (self.morph + ctx.dt * 2.5).min(1.0);
+        let ease = self.morph * self.morph * (3.0 - self.morph * 2.0);
+        let blend = if ctx.config.dimension == DimensionObject::Auto {
+            ((12.0 - phase) * 2.0).clamp(0.18, 1.0).min(ease.max(0.18))
+        } else {
+            ease.max(0.22)
+        };
         let mesh = [&self.torus, &self.sphere, &self.cube][index];
         let radius = (f.h as f32 * 0.40).min(f.w as f32 * 0.235).min(50.0);
-        let scale = radius * (0.89 + 0.15 * intensity + 0.18 * ctx.audio.beat);
+        let scale = radius * (0.82 + 0.23 * intensity + 0.16 * ctx.audio.beat + blend * 0.07);
         let center = (f.w as f32 * 0.50, f.h as f32 * 0.46);
         if f.w >= 30 && f.h >= 14 {
             let rail = if ctx.config.ascii { '-' } else { '─' };
@@ -65,13 +86,19 @@ impl Dimension {
                 );
             }
         }
-        let stride = if radius < 5.0 { 3 } else { 1 };
+        let stride = if radius < 6.0 {
+            4
+        } else if radius < 10.0 {
+            2
+        } else {
+            1
+        };
         let gradient = if ctx.config.ascii {
             ['.', ':', '+', 'x', 'O', 'X', 'M', '@']
         } else {
-            ['·', ':', '╷', '+', 'x', '░', '▒', '▓']
+            ['·', '⠂', '⠒', '+', '⠿', '░', '▒', '▓']
         };
-        let deform = ctx.audio.treble * 0.14;
+        let deform = ctx.audio.treble * 0.14 + ctx.audio.beat * 0.047;
 
         for item in mesh.iter().step_by(stride) {
             let [x, y, z] = rotate(item.p);
@@ -80,7 +107,9 @@ impl Dimension {
                 continue;
             }
             let lens = 4.0 / (4.0 - z);
-            let dx = (center.0 + x * lens * scale * 1.94 * (1.0 + y * deform)).round() as i32;
+            let dx = (center.0
+                + x * lens * scale * 1.94 * (1.0 + (y * 3.1 + self.age * 1.2).sin() * deform))
+                .round() as i32;
             let dy = (center.1 + y * lens * scale).round() as i32;
             if dx < 0 || dx >= f.w || dy < 0 || dy >= f.h {
                 continue;
@@ -94,9 +123,9 @@ impl Dimension {
                 0.42 + (z + 1.1) * 0.27
             } else {
                 let diffuse = (nx * -0.57 + ny * -0.61 + nz * 0.55).max(0.0);
-                let specular = (nx * -0.30 + ny * -0.33 + nz * 0.89).max(0.0).powi(8);
+                let specular = (nx * -0.30 + ny * -0.33 + nz * 0.89).max(0.0).powi(13);
                 let rim = (1.0 - nz.abs()).powi(3) * 0.15;
-                0.18 + diffuse * 0.65 + specular * 0.22 + rim
+                0.14 + diffuse * 0.62 + specular * 0.38 + rim
             };
             let lane = if ctx.config.theme == Palette::Rgb {
                 (phase + z * 0.6 + 1.0) as usize % 5
@@ -117,21 +146,21 @@ impl Dimension {
 }
 
 fn geometry() -> (Vec<Surface>, Vec<Surface>, Vec<Surface>) {
-    let mut torus = Vec::with_capacity(72 * 36);
-    let mut sphere = Vec::with_capacity(72 * 37);
+    let mut torus = Vec::with_capacity(108 * 55);
+    let mut sphere = Vec::with_capacity(108 * 56);
     let mut cube = Vec::with_capacity(12 * 36);
-    for segment in 0..72 {
-        let (sy, cy) = (segment as f32 / 72.0 * TAU).sin_cos();
-        for ring in 0..36 {
-            let (sr, cr) = (ring as f32 / 36.0 * TAU).sin_cos();
+    for segment in 0..108 {
+        let (sy, cy) = (segment as f32 / 108.0 * TAU).sin_cos();
+        for ring in 0..55 {
+            let (sr, cr) = (ring as f32 / 55.0 * TAU).sin_cos();
             let r = 0.68 + 0.29 * cr;
             torus.push(Surface {
                 p: [r * cy, 0.29 * sr, r * sy],
                 normal: [cr * cy, sr, cr * sy],
             });
         }
-        for meridian in 0..37 {
-            let (sl, cl) = (meridian as f32 / 36.0 * PI).sin_cos();
+        for meridian in 0..56 {
+            let (sl, cl) = (meridian as f32 / 55.0 * PI).sin_cos();
             let normal = [sl * cy, cl, sl * sy];
             sphere.push(Surface {
                 p: normal.map(|x| x * 0.87),

@@ -1,7 +1,10 @@
 use super::{Rng, SceneFrame, hash};
-use crate::{terminal::Frame, theme::shade};
+use crate::{
+    terminal::Frame,
+    theme::{INK, shade},
+};
 
-const STEP: f32 = 1.0 / 28.0;
+const STEP: f32 = 1.0 / 36.0;
 
 pub struct Inferno {
     heat: Vec<f32>,
@@ -29,9 +32,9 @@ impl Inferno {
         let left = (f.w - canvas) / 2;
         let base = (f.h - (f.h / 17).max(1)).max(0);
         let width = ((canvas + 1) / 2).max(3) as usize;
-        let height = (f.h * 3 / 4).clamp(4, 64) as usize;
+        let height = (f.h * 3 / 2).clamp(8, 120) as usize;
         let intensity = f32::from(ctx.config.intensity) / 100.0;
-        let pointer = ctx.mouse.map(|(x, y)| (x - left, base - y));
+        let pointer = ctx.mouse.map(|(x, y)| (x - left, (base - y) * 2));
         if self.grid != (width, height) {
             self.grid = (width, height);
             self.heat.resize(width * height, 0.0);
@@ -42,7 +45,7 @@ impl Inferno {
                 self.step(
                     ctx.time - warm as f32 * STEP,
                     intensity,
-                    ctx.audio.bass,
+                    ctx.audio.bass + ctx.audio.beat * 0.36,
                     pointer,
                 );
             }
@@ -52,62 +55,96 @@ impl Inferno {
             self.step(
                 ctx.time - self.remainder,
                 intensity,
-                ctx.audio.bass,
+                ctx.audio.bass + ctx.audio.beat * 0.36,
                 pointer,
             );
             self.remainder -= STEP;
         }
 
-        let ramp = if ctx.config.ascii {
-            ['.', ':', '+', 'x', 'x', 'O', '#', '@', '@']
-        } else {
-            ['·', '.', ':', '╷', '+', '░', '▒', '▓', '█']
+        let mix = (self.remainder / STEP).clamp(0.0, 1.0);
+        let temperature = |rise: usize, column: usize| {
+            let i = rise * width + column;
+            self.next[i] + (self.heat[i] - self.next[i]) * mix
         };
-        for rise in 0..height.min(base as usize + 1) {
+        let shade_fire = |value: f32| match value {
+            ..0.13 => INK,
+            ..0.21 => shade(2, 0.29),
+            ..0.31 => shade(2, 0.47),
+            ..0.44 => shade(2, 0.65),
+            ..0.58 => shade(1, 0.64),
+            ..0.71 => shade(0, 0.76),
+            ..0.82 => shade(0, 0.92),
+            ..0.91 => shade(3, 0.91),
+            ..0.99 => shade(3, 1.0),
+            _ => shade(4, 0.93),
+        };
+        for rise in 0..(height / 2).min(base as usize + 1) {
             let row = base - rise as i32;
             for col in 0..width {
-                let heat = self.heat[rise * width + col];
-                let adjacent = self.heat[rise * width + (col + 1).min(width - 1)];
-                for (offset, heat) in [heat, (heat + adjacent) * 0.5].into_iter().enumerate() {
+                let lower = temperature(rise * 2, col);
+                let upper = temperature(rise * 2 + 1, col);
+                let right = (col + 1).min(width - 1);
+                let pairs = [
+                    (upper, lower),
+                    (
+                        (upper + temperature(rise * 2 + 1, right)) * 0.5,
+                        (lower + temperature(rise * 2, right)) * 0.5,
+                    ),
+                ];
+                for (offset, (upper, lower)) in pairs.into_iter().enumerate() {
                     let x = (col * 2 + offset) as i32;
-                    if heat < 0.16 || x >= canvas {
+                    if x >= canvas {
                         continue;
                     }
-                    let (lane, light) = match heat {
-                        ..0.29 => (2, 0.28),
-                        ..0.46 => (2, 0.52),
-                        ..0.63 => (1, 0.62),
-                        ..0.78 => (0, 0.74),
-                        ..0.94 => (3, 0.90),
-                        _ => (4, 1.0),
-                    };
-                    let index = ((heat - 0.16) * 9.1).clamp(0.0, 8.0) as usize;
-                    f.put(left + x, row, ramp[index], shade(lane, light));
+                    let hottest = upper.max(lower);
+                    if hottest < 0.13 {
+                        continue;
+                    }
+                    if ctx.config.ascii || hottest < 0.37 {
+                        let ramp = if ctx.config.ascii {
+                            ['.', ':', '+', 'x', 'O', '#', '@']
+                        } else {
+                            ['·', '·', ':', '░', '▒', '▓', '█']
+                        };
+                        let index = ((hottest - 0.13) * 7.8).clamp(0.0, 6.0) as usize;
+                        f.put(left + x, row, ramp[index], shade_fire(hottest));
+                    } else {
+                        f.halves(left + x, row, shade_fire(upper), shade_fire(lower));
+                    }
                 }
             }
         }
         // Embers rise above the tongues on independent, staggered paths.
-        let embers = (canvas / 10).min(25);
+        let embers = ((canvas as f32 / 9.0) * (1.0 + ctx.audio.beat * 0.82)).min(44.0) as i32;
         for index in 0..embers {
-            let time = ctx.time * (0.30 + ctx.audio.beat * 0.10) + index as f32 * 0.618;
+            let time = ctx.time * 0.32 + index as f32 * 0.618;
             let phase = time.fract();
             let key = hash(index as u32 ^ (time.floor() as u32).wrapping_mul(19));
             let origin = ((key % 10_000) as f32 / 10_000.0 * 0.74 + 0.13) * canvas as f32;
             let wind = (phase * 3.2 + index as f32).sin() * (1.0 + phase * 5.5);
-            let rise = height as f32 * (0.36 + 0.95 * phase);
-            let glyph = if ctx.config.ascii { '.' } else { '·' };
+            let rise = height as f32 * (0.16 + 0.64 * phase);
+            let glyph = if ctx.config.ascii {
+                '.'
+            } else if key.is_multiple_of(9) && phase < 0.53 {
+                '✦'
+            } else {
+                '·'
+            };
             f.put(
                 left + (origin + wind) as i32,
                 base - rise as i32,
                 glyph,
-                shade(2, 0.51 * (1.0 - phase) + 0.07),
+                shade(
+                    if phase < 0.27 { 3 } else { 2 },
+                    0.62 * (1.0 - phase) + 0.11,
+                ),
             );
         }
     }
 
     fn step(&mut self, time: f32, intensity: f32, bass: f32, mouse: Option<(i32, i32)>) {
         let (width, height) = self.grid;
-        let plume = 0.83 + intensity * 0.16 + bass * 0.12;
+        let plume = 0.79 + intensity * 0.20 + bass * 0.20;
         for col in 0..width {
             let x = col as f32 / (width - 1) as f32;
             let rim = (12.0 * x * (1.0 - x)).clamp(0.0, 1.0);
@@ -122,9 +159,10 @@ impl Inferno {
         for rise in 1..height {
             let age = rise as f32 / height as f32;
             let curl = (time * 1.6 + rise as f32 * 0.21).sin();
-            let drift = curl * 0.40 + (time * 0.53 + rise as f32 * 0.63).cos() * 0.25;
+            let drift =
+                curl * (0.54 + bass * 0.33) + (time * 0.43 + rise as f32 * 0.13).cos() * 0.31;
             let below = (rise - 1) * width;
-            let lower = rise.saturating_sub(2) * width;
+            let lower = rise.saturating_sub(3) * width;
             for col in 0..width {
                 let l = col.saturating_sub(1);
                 let r = (col + 1).min(width - 1);
@@ -142,14 +180,14 @@ impl Inferno {
                         .max(0.0)
                         * 0.12
                 });
-                let source = (col as f32 - curl * age * 3.1)
+                let source = (col as f32 - (curl + (time * 0.69).sin()) * age * 6.4)
                     .round()
                     .clamp(0.0, (width - 1) as f32) as usize;
                 let tongue = 0.17 + self.vents[source].powi(2) * 1.04 + bass * 0.17;
-                let feather = (age - tongue).max(0.0) * 0.39;
+                let feather = (age - tongue).max(0.0) * 0.20;
                 let cooling = (0.88 + noise * 0.87) * (0.53 - bass * 0.19) / height as f32;
                 self.next[rise * width + col] =
-                    (lifted + point - cooling - feather - noise * 0.008).max(0.0);
+                    (lifted + point - cooling - feather - noise * 0.005).max(0.0);
             }
         }
         std::mem::swap(&mut self.heat, &mut self.next);
