@@ -295,7 +295,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="null-benchmark-") as folder:
         work = Path(folder)
-        (work / "config.toml").write_text("")
+        (work / "config.toml").write_text("cycle = false\n" + ("audio_setup = true\n" if args.audio else ""))
         baseline = idle(args, grids[0]) if args.visible else {}
         rows = []
         for label, binary in [("before", args.before), ("current", args.binary)]:

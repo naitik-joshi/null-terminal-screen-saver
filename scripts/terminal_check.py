@@ -204,6 +204,12 @@ while True:
 
     doctor = subprocess.check_output([binary, "doctor"], env=fixture_env, text=True)
     assert "1.0.0" in doctor, doctor
+    if sys.platform == "darwin":
+        with Session(binary, ["spectrum"], fixture_env) as app:
+            # The first letter can already be on screen from "STARTING".
+            app.until(b"ETUP")
+            assert not recorded()
+            app.quit_with()
     with Session(binary, ["spectrum", "--audio-setup"], fixture_env) as app:
         # Differential rendering can preserve the existing "AUDIO " prefix.
         app.until(b"LIVE")

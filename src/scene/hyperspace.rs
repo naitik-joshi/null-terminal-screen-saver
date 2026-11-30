@@ -123,6 +123,8 @@ impl Hyperspace {
         self.center.1 += (desired.1 - self.center.1) * ease;
         let (cx, cy) = (f.w as f32 * self.center.0, f.h as f32 * self.center.1);
         let zoom = (f.w as f32 * 0.66).min(f.h as f32 * 1.64);
+        let radius = zoom * (0.246 + ctx.audio.bass * 0.024 + warp * 0.035);
+        let lens = f.w >= 36 && f.h >= 13;
         let (sx, sy) = (cx.round() as i32, cy.round() as i32);
         let dot = if ctx.config.ascii { '.' } else { '·' };
         for dust in &self.dust {
@@ -139,9 +141,29 @@ impl Hyperspace {
             );
         }
 
-        // Foreshortening lets the far arc recede and the near arc trace the dark center.
-        if f.w >= 36 && f.h >= 13 {
-            let radius = zoom * (0.122 + ctx.audio.bass * 0.019 + warp * 0.024);
+        if lens {
+            // The disk subtends a wider band next to the approaching limb. Clear
+            // far dust from the interior before laying down the luminous rim.
+            let reach = (radius * 1.83).ceil() as i32;
+            let height = (radius * 0.84).ceil() as i32;
+            for y in -height..=height {
+                for x in -reach..=reach {
+                    let xx = x as f32 / radius;
+                    let yy = (y as f32 + x as f32 * 0.13) / (radius * 0.39);
+                    let norm = xx * xx + yy * yy;
+                    if norm < 0.88 {
+                        f.put(sx + x, sy + y, ' ', 0);
+                    } else if norm < 2.95 {
+                        let grain = hash((x + reach) as u32 * 1973 + (y + height) as u32 * 4409);
+                        let near = (0.60 + yy * 0.32 - xx * 0.18).clamp(0.0, 1.0);
+                        let opacity = (1.0 - (norm - 1.10).abs() * 0.54).max(0.0) * near;
+                        if (grain % 31) as f32 / 31.0 < opacity * 0.70 {
+                            let ink = shade(if yy > 0.0 { 0 } else { 1 }, 0.14 + opacity * 0.43);
+                            f.put(sx + x, sy + y, dot, ink);
+                        }
+                    }
+                }
+            }
             let circles = ((radius * 8.0).round() as usize).max(42);
             for index in 0..circles {
                 let t = index as f32 / circles as f32 * TAU;
@@ -150,12 +172,12 @@ impl Hyperspace {
                 let near = 0.48 + sn * 0.31 + flow * 0.25;
                 for layer in [1.63, 1.31, 1.0] {
                     let x = cs * radius * layer;
-                    let y = sn * radius * layer * 0.31 - x * 0.13;
+                    let y = sn * radius * layer * 0.39 - x * 0.13;
                     let rim = layer == 1.0;
                     let ch = if ctx.config.ascii {
                         if rim { '-' } else { '.' }
                     } else if rim && near > 0.54 {
-                        if sn.abs() > 0.5 { '⠒' } else { '⠂' }
+                        if sn.abs() > 0.5 { '─' } else { '⠂' }
                     } else {
                         '·'
                     };
@@ -197,6 +219,13 @@ impl Hyperspace {
                     self.stars[index] = self.spawn(true);
                 }
                 continue;
+            }
+            if lens && star.z > 2.35 {
+                let dx = (x - cx) / radius;
+                let dy = (y - cy + (x - cx) * 0.13) / (radius * 0.39);
+                if dx * dx + dy * dy < 0.83 {
+                    continue;
+                }
             }
             let depth = (1.0 - star.z / 4.6).clamp(0.0, 1.0);
             let lane = if star.light > 0.78 {

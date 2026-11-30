@@ -1,0 +1,61 @@
+{
+  "cava_path": "/opt/homebrew/bin/cava",
+  "idle": {
+    "emulator_cpu": 6.429,
+    "emulator_rss_mib": 103.469,
+    "windowserver_cpu": 30.844,
+    "windowserver_rss_mib": 89.406,
+    "columns": 211,
+    "rows": 49,
+    "gpu_samples_pct": [
+      0,
+      34,
+      27,
+      24,
+      28,
+      16,
+      18,
+      16
+    ]
+  },
+  "cases": [
+    {
+      "frames": 1803,
+      "skipped": 0,
+      "coalesced": 19,
+      "writes": 1782,
+      "slices": 0,
+      "bytes": 13889347,
+      "stalls": 570,
+      "fps": 59.958,
+      "completed_fps": 59.292,
+      "p95_ms": 17.3,
+      "mean_work_ms": 0.18,
+      "scene": "inferno",
+      "requested_fps": 60,
+      "columns": 211,
+      "rows": 49,
+      "audio": false,
+      "measured_seconds": 30.014,
+      "pty_bytes": 13887299,
+      "pty_kib_s": 451.85,
+      "first_frame_ms": 15.7,
+      "windowserver_cpu": 30.319,
+      "windowserver_rss_mib": 75.406,
+      "app_cpu": 2.799,
+      "app_rss_mib": 5.25,
+      "gpu_samples_pct": [
+        23,
+        22,
+        37,
+        17,
+        30,
+        32,
+        18,
+        14
+      ],
+      "build": "current",
+      "windowserver_increment_pp": -0.525
+    }
+  ]
+}

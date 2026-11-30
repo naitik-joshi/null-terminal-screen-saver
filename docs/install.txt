@@ -4,15 +4,19 @@ Extract the archive and run ./null in a terminal, or .\null.exe on Windows.
 Copy the executable into a directory on PATH to launch it with null.
 Run null --help for command-line options or null doctor for diagnostics.
 
-Use the left and right arrows to change scenes, S for settings, ? for
-help, Space to pause, and Q or Ctrl+C to quit. Use null --eco for a 15 FPS
-ceiling. Configuration and its path are shown by null doctor.
+Use the arrows to change scenes, S for settings, V for Spectrum styles
+or Dimension objects, Space to pause, and Q or Ctrl+C to quit. Use
+null --eco for a 15 FPS ceiling. In settings, Ctrl+S saves and Esc cancels.
 
-Audio is optional. CAVA 1.0 or later can use a Core Audio system tap on
-macOS 14.2 or later. If macOS asks, grant your terminal System Audio
-Recording Only access under Privacy & Security. Linux uses a PipeWire
-or PulseAudio playback monitor. Windows uses CAVA's WASAPI playback
-loopback. Press A to toggle audio or start with null --no-audio.
+Audio uses the optional CAVA 1.0+ backend. On macOS 14.2 or later, grant
+your terminal System Audio Recording Only in Privacy & Security. Press
+Ctrl+A in NULL's settings to try the tap, then Ctrl+S to keep the setup.
+Linux uses a PipeWire or PulseAudio playback monitor. Windows uses WASAPI
+playback loopback. Use null --no-audio for a quiet session.
 
-NULL is MIT-licensed. The cached Space Grotesk glyphs are distributed
-under the SIL Open Font License. See the included license files.
+Weather is off by default. Save a manually configured location and the
+Show weather setting to use it. It requires curl. Weather data is from
+Open-Meteo, https://open-meteo.com/.
+
+NULL and the Catppuccin palette values use MIT licenses. Cached Space
+Grotesk glyphs use the SIL Open Font License. See the included notices.
