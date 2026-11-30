@@ -2,12 +2,13 @@ use std::{env, io::Write as _};
 
 use crossterm::style::Color;
 
-use crate::config::{Mode, Palette};
+use crate::config::{Mode, Palette, SpectrumColor, SpectrumPalette};
 
 mod catppuccin;
 
 const RAMP: usize = 12;
-const LANES: usize = 5;
+const LANES: usize = 10;
+const BASE_LANES: usize = 5;
 const LEVELS: usize = RAMP * LANES;
 pub const INK: u8 = 0;
 
@@ -68,154 +69,184 @@ pub fn fade(color: u8, opacity: f32) -> u8 {
     }
 }
 
+pub fn spectrum_accents(colors: SpectrumColor, preset: SpectrumPalette) -> Option<Palette> {
+    if colors == SpectrumColor::Global {
+        return None;
+    }
+    match preset {
+        SpectrumPalette::Global if colors == SpectrumColor::Rainbow => Some(Palette::Rgb),
+        SpectrumPalette::Global => None,
+        SpectrumPalette::Catppuccin => Some(Palette::Mocha),
+        SpectrumPalette::Cool => Some(Palette::Ice),
+        SpectrumPalette::Warm => Some(Palette::Amber),
+        SpectrumPalette::Mono => Some(Palette::Mono),
+    }
+}
+
+fn swatches(
+    palette: Palette,
+    scene: Option<Mode>,
+) -> (Rgb, [Rgb; BASE_LANES], [Color; BASE_LANES]) {
+    let mut backdrop = DARK;
+    let (tones, basic) = match palette {
+        Palette::Acid => (
+            [
+                (216, 255, 70),
+                (96, 240, 199),
+                (255, 94, 174),
+                (106, 160, 255),
+                (239, 250, 227),
+            ],
+            [
+                Color::Yellow,
+                Color::Cyan,
+                Color::Magenta,
+                Color::Blue,
+                Color::White,
+            ],
+        ),
+        Palette::Matrix => (
+            [
+                (113, 255, 123),
+                (43, 202, 119),
+                (174, 255, 78),
+                (74, 210, 184),
+                (229, 255, 230),
+            ],
+            [
+                Color::Green,
+                Color::Green,
+                Color::Yellow,
+                Color::Cyan,
+                Color::White,
+            ],
+        ),
+        Palette::Mono => (
+            [
+                (222, 224, 228),
+                (184, 188, 198),
+                (248, 248, 250),
+                (153, 161, 177),
+                (255, 255, 255),
+            ],
+            [
+                Color::Grey,
+                Color::Grey,
+                Color::White,
+                Color::Grey,
+                Color::White,
+            ],
+        ),
+        Palette::Amber => (
+            [
+                (255, 182, 67),
+                (248, 118, 48),
+                (255, 80, 66),
+                (253, 222, 114),
+                (255, 245, 206),
+            ],
+            [
+                Color::Yellow,
+                Color::Red,
+                Color::Red,
+                Color::Yellow,
+                Color::White,
+            ],
+        ),
+        Palette::Cyberpunk => (
+            [
+                (254, 61, 170),
+                (42, 238, 240),
+                (255, 225, 82),
+                (130, 97, 255),
+                (252, 228, 254),
+            ],
+            [
+                Color::Magenta,
+                Color::Cyan,
+                Color::Yellow,
+                Color::Blue,
+                Color::White,
+            ],
+        ),
+        Palette::Purple => (
+            [
+                (192, 117, 255),
+                (139, 148, 255),
+                (255, 111, 219),
+                (94, 214, 255),
+                (248, 231, 255),
+            ],
+            [
+                Color::Magenta,
+                Color::Blue,
+                Color::Magenta,
+                Color::Cyan,
+                Color::White,
+            ],
+        ),
+        Palette::Ice => (
+            [
+                (126, 229, 255),
+                (75, 159, 255),
+                (129, 249, 231),
+                (155, 159, 255),
+                (228, 249, 255),
+            ],
+            [
+                Color::Cyan,
+                Color::Blue,
+                Color::Cyan,
+                Color::Blue,
+                Color::White,
+            ],
+        ),
+        Palette::Rgb => (
+            [
+                (255, 84, 94),
+                (255, 204, 56),
+                (109, 255, 126),
+                (68, 215, 255),
+                (202, 119, 255),
+            ],
+            [
+                Color::Red,
+                Color::Yellow,
+                Color::Green,
+                Color::Cyan,
+                Color::Magenta,
+            ],
+        ),
+        Palette::Mocha | Palette::Macchiato | Palette::Frappe | Palette::Latte => {
+            let (background, tones) = catppuccin::colors(palette, scene);
+            backdrop = background;
+            (
+                tones,
+                [
+                    Color::Magenta,
+                    Color::Cyan,
+                    Color::Red,
+                    Color::Blue,
+                    Color::White,
+                ],
+            )
+        }
+    };
+    (backdrop, tones, basic)
+}
+
 impl Colors {
-    pub fn new(palette: Palette, mode: ColorMode, scene: Option<Mode>) -> Self {
-        let mut backdrop = DARK;
+    pub fn new(
+        palette: Palette,
+        mode: ColorMode,
+        scene: Option<Mode>,
+        accents: Option<Palette>,
+    ) -> Self {
+        let (backdrop, tones, basic) = swatches(palette, scene);
+        let (_, spectrum, spectrum_basic) = accents.map_or((backdrop, tones, basic), |accent| {
+            swatches(accent, Some(Mode::Spectrum))
+        });
         let light = palette == Palette::Latte;
-        let (tones, basic) = match palette {
-            Palette::Acid => (
-                [
-                    (216, 255, 70),
-                    (96, 240, 199),
-                    (255, 94, 174),
-                    (106, 160, 255),
-                    (239, 250, 227),
-                ],
-                [
-                    Color::Yellow,
-                    Color::Cyan,
-                    Color::Magenta,
-                    Color::Blue,
-                    Color::White,
-                ],
-            ),
-            Palette::Matrix => (
-                [
-                    (113, 255, 123),
-                    (43, 202, 119),
-                    (174, 255, 78),
-                    (74, 210, 184),
-                    (229, 255, 230),
-                ],
-                [
-                    Color::Green,
-                    Color::Green,
-                    Color::Yellow,
-                    Color::Cyan,
-                    Color::White,
-                ],
-            ),
-            Palette::Mono => (
-                [
-                    (222, 224, 228),
-                    (184, 188, 198),
-                    (248, 248, 250),
-                    (153, 161, 177),
-                    (255, 255, 255),
-                ],
-                [
-                    Color::Grey,
-                    Color::Grey,
-                    Color::White,
-                    Color::Grey,
-                    Color::White,
-                ],
-            ),
-            Palette::Amber => (
-                [
-                    (255, 182, 67),
-                    (248, 118, 48),
-                    (255, 80, 66),
-                    (253, 222, 114),
-                    (255, 245, 206),
-                ],
-                [
-                    Color::Yellow,
-                    Color::Red,
-                    Color::Red,
-                    Color::Yellow,
-                    Color::White,
-                ],
-            ),
-            Palette::Cyberpunk => (
-                [
-                    (254, 61, 170),
-                    (42, 238, 240),
-                    (255, 225, 82),
-                    (130, 97, 255),
-                    (252, 228, 254),
-                ],
-                [
-                    Color::Magenta,
-                    Color::Cyan,
-                    Color::Yellow,
-                    Color::Blue,
-                    Color::White,
-                ],
-            ),
-            Palette::Purple => (
-                [
-                    (192, 117, 255),
-                    (139, 148, 255),
-                    (255, 111, 219),
-                    (94, 214, 255),
-                    (248, 231, 255),
-                ],
-                [
-                    Color::Magenta,
-                    Color::Blue,
-                    Color::Magenta,
-                    Color::Cyan,
-                    Color::White,
-                ],
-            ),
-            Palette::Ice => (
-                [
-                    (126, 229, 255),
-                    (75, 159, 255),
-                    (129, 249, 231),
-                    (155, 159, 255),
-                    (228, 249, 255),
-                ],
-                [
-                    Color::Cyan,
-                    Color::Blue,
-                    Color::Cyan,
-                    Color::Blue,
-                    Color::White,
-                ],
-            ),
-            Palette::Rgb => (
-                [
-                    (255, 84, 94),
-                    (255, 204, 56),
-                    (109, 255, 126),
-                    (68, 215, 255),
-                    (202, 119, 255),
-                ],
-                [
-                    Color::Red,
-                    Color::Yellow,
-                    Color::Green,
-                    Color::Cyan,
-                    Color::Magenta,
-                ],
-            ),
-            Palette::Mocha | Palette::Macchiato | Palette::Frappe | Palette::Latte => {
-                let (background, tones) = catppuccin::colors(palette, scene);
-                backdrop = background;
-                (
-                    tones,
-                    [
-                        Color::Magenta,
-                        Color::Cyan,
-                        Color::Red,
-                        Color::Blue,
-                        Color::White,
-                    ],
-                )
-            }
-        };
         let background = match mode {
             ColorMode::TrueColor => Color::Rgb {
                 r: backdrop.0,
@@ -228,7 +259,12 @@ impl Colors {
             ColorMode::Plain => Color::Reset,
         };
         let mut entries = [Color::Reset; LEVELS + 1];
-        for (lane, tone) in tones.into_iter().enumerate() {
+        for (lane, (tone, basic)) in tones
+            .into_iter()
+            .chain(spectrum)
+            .zip(basic.into_iter().chain(spectrum_basic))
+            .enumerate()
+        {
             for level in 0..RAMP {
                 let mix = (level as f32 + 1.5) / (RAMP as f32 + 0.5);
                 let mix = mix.powf(1.25);
@@ -243,11 +279,11 @@ impl Colors {
                 entries[1 + lane * RAMP + level] = match mode {
                     ColorMode::TrueColor => Color::Rgb { r, g, b },
                     ColorMode::Indexed => Color::AnsiValue(nearest((r, g, b))),
-                    ColorMode::Basic if light && lane == 4 => Color::Black,
-                    ColorMode::Basic if light => dim(basic[lane]),
+                    ColorMode::Basic if light && lane % BASE_LANES == 4 => Color::Black,
+                    ColorMode::Basic if light => dim(basic),
                     ColorMode::Basic if level < 4 => Color::DarkGrey,
-                    ColorMode::Basic if level < 8 => dim(basic[lane]),
-                    ColorMode::Basic => basic[lane],
+                    ColorMode::Basic if level < 8 => dim(basic),
+                    ColorMode::Basic => basic,
                     ColorMode::Plain => Color::Reset,
                 };
             }
@@ -372,11 +408,11 @@ mod tests {
 
     #[test]
     fn fallback_sequences_use_basic_ansi_codes() {
-        let basic = Colors::new(Palette::Acid, ColorMode::Basic, None);
+        let basic = Colors::new(Palette::Acid, ColorMode::Basic, None, None);
         assert_eq!(basic.background, b"\x1b[40m");
         assert_eq!(basic.foreground(basic.key(shade(0, 1.0))), b"\x1b[93m");
         assert_eq!(basic.key(shade(0, 0.0)), basic.key(shade(3, 0.1)));
-        let plain = Colors::new(Palette::Acid, ColorMode::Plain, None);
+        let plain = Colors::new(Palette::Acid, ColorMode::Plain, None, None);
         assert!(plain.background.is_empty());
         assert!(plain.foreground(plain.key(shade(0, 1.0))).is_empty());
     }

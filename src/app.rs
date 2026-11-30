@@ -53,7 +53,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut renderer = Renderer::new(w, h);
     let mut color_mode = ColorMode::detect(config.ascii);
     let mut palette = scene_palette(&config);
-    let mut colors = Colors::new(palette.0, color_mode, palette.1);
+    let mut colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
     let mut scenes = Scenes::new(seed);
     let mut typography = Typography::default();
     let mut capture = Audio::default();
@@ -102,7 +102,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 if mode != color_mode {
                     color_mode = mode;
                     palette = scene_palette(&config);
-                    colors = Colors::new(palette.0, color_mode, palette.1);
+                    colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
                 }
             }
             transition = 1.0;
@@ -146,7 +146,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             let selected = scene_palette(&config);
             if selected != palette {
                 palette = selected;
-                colors = Colors::new(palette.0, color_mode, palette.1);
+                colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
                 renderer.invalidate();
             }
             frame.clear();
@@ -332,6 +332,9 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                                 "System audio off"
                             });
                         }
+                        KeyCode::Char('v') if config.scene == Mode::Spectrum => {
+                            config.spectrum = step(config.spectrum, 1);
+                        }
                         KeyCode::Char('v') if config.scene == Mode::Dimension => {
                             config.dimension = step(config.dimension, 1);
                         }
@@ -381,7 +384,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 if old.theme != config.theme || old.ascii != config.ascii {
                     color_mode = ColorMode::detect(config.ascii);
                     palette = scene_palette(&config);
-                    colors = Colors::new(palette.0, color_mode, palette.1);
+                    colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
                     renderer.invalidate();
                     transition = 1.0;
                 }
@@ -436,14 +439,20 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     Ok(())
 }
 
-fn scene_palette(config: &Config) -> (Palette, Option<Mode>) {
-    match (config.theme, config.scene) {
+fn scene_palette(config: &Config) -> (Palette, Option<Mode>, Option<Palette>) {
+    let (palette, scene) = match (config.theme, config.scene) {
         (Palette::Acid, Mode::Inferno) => (Palette::Amber, None),
         (Palette::Mocha | Palette::Macchiato | Palette::Frappe | Palette::Latte, scene) => {
             (config.theme, Some(scene))
         }
         _ => (config.theme, None),
-    }
+    };
+    let accents = if config.scene == Mode::Spectrum {
+        crate::theme::spectrum_accents(config.spectrum_color, config.spectrum_palette)
+    } else {
+        None
+    };
+    (palette, scene, accents)
 }
 
 struct View {

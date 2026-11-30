@@ -70,7 +70,23 @@ choices!(DimensionObject {
 choices!(SpectrumStyle {
     Mirror,
     Bars,
-    Radial
+    Radial,
+    Ribbon,
+    Waterfall
+});
+choices!(SpectrumColor {
+    Global,
+    Frequency,
+    Amplitude,
+    Single,
+    Rainbow
+});
+choices!(SpectrumPalette {
+    Global,
+    Catppuccin,
+    Cool,
+    Warm,
+    Mono
 });
 choices!(FrameRate {
     Smooth,
@@ -146,6 +162,8 @@ pub struct Config {
     pub exit_on_input: bool,
     pub ascii: bool,
     pub spectrum: SpectrumStyle,
+    pub spectrum_color: SpectrumColor,
+    pub spectrum_palette: SpectrumPalette,
     pub dimension: DimensionObject,
     pub identity: Identity,
 }
@@ -177,6 +195,8 @@ impl Default for Config {
             exit_on_input: false,
             ascii: false,
             spectrum: SpectrumStyle::Mirror,
+            spectrum_color: SpectrumColor::Global,
+            spectrum_palette: SpectrumPalette::Global,
             dimension: DimensionObject::Auto,
             identity: Identity::default(),
         }
@@ -313,6 +333,15 @@ pub struct Cli {
     /// Select a Dimension object.
     #[arg(long, global = true, value_enum)]
     object: Option<DimensionObject>,
+    /// Select a Spectrum visualization style.
+    #[arg(long, global = true, value_enum)]
+    style: Option<SpectrumStyle>,
+    /// Choose how Spectrum assigns colors.
+    #[arg(long, global = true, value_enum)]
+    spectrum_color: Option<SpectrumColor>,
+    /// Select optional Spectrum accents independently of the terminal theme.
+    #[arg(long, global = true, value_enum)]
+    spectrum_palette: Option<SpectrumPalette>,
     /// Run without starting the audio backend.
     #[arg(long, global = true)]
     no_audio: bool,
@@ -362,6 +391,15 @@ impl Cli {
         }
         if let Some(object) = self.object {
             config.dimension = object;
+        }
+        if let Some(style) = self.style {
+            config.spectrum = style;
+        }
+        if let Some(color) = self.spectrum_color {
+            config.spectrum_color = color;
+        }
+        if let Some(palette) = self.spectrum_palette {
+            config.spectrum_palette = palette;
         }
         config.audio &= !self.no_audio;
         if self.audio_setup {

@@ -24,6 +24,8 @@ enum Field {
     Audio,
     Sensitivity,
     Spectrum,
+    SpectrumColor,
+    SpectrumPalette,
     Dimension,
     Cycle,
     Interval,
@@ -42,7 +44,7 @@ enum Field {
     Restore,
 }
 
-const FIELDS: [Field; 29] = [
+const FIELDS: [Field; 31] = [
     Field::Scene,
     Field::Theme,
     Field::Title,
@@ -55,6 +57,8 @@ const FIELDS: [Field; 29] = [
     Field::Interval,
     Field::Shuffle,
     Field::Spectrum,
+    Field::SpectrumColor,
+    Field::SpectrumPalette,
     Field::Dimension,
     Field::Audio,
     Field::Sensitivity,
@@ -80,6 +84,8 @@ impl Field {
             Self::Scene
             | Self::Intensity
             | Self::Spectrum
+            | Self::SpectrumColor
+            | Self::SpectrumPalette
             | Self::Dimension
             | Self::Cycle
             | Self::Interval
@@ -120,6 +126,8 @@ impl Field {
             Self::Audio => "System audio",
             Self::Sensitivity => "Audio sensitivity",
             Self::Spectrum => "Spectrum style",
+            Self::SpectrumColor => "Spectrum color",
+            Self::SpectrumPalette => "Spectrum accents",
             Self::Dimension => "Dimension object",
             Self::Cycle => "Cycle scenes",
             Self::Interval => "Cycle interval",
@@ -158,6 +166,10 @@ impl Field {
                 config.sensitivity = adjust(i32::from(config.sensitivity), 5, 25, 250) as u8
             }
             Self::Spectrum => config.spectrum = step(config.spectrum, direction),
+            Self::SpectrumColor => config.spectrum_color = step(config.spectrum_color, direction),
+            Self::SpectrumPalette => {
+                config.spectrum_palette = step(config.spectrum_palette, direction)
+            }
             Self::Dimension => config.dimension = step(config.dimension, direction),
             Self::Cycle => config.cycle = !config.cycle,
             Self::Interval => {
@@ -215,6 +227,8 @@ impl Field {
                 let _ = write!(out, "{}%", config.sensitivity);
             }
             Self::Spectrum => display_choice(config.spectrum, out),
+            Self::SpectrumColor => display_choice(config.spectrum_color, out),
+            Self::SpectrumPalette => display_choice(config.spectrum_palette, out),
             Self::Dimension => display_choice(config.dimension, out),
             Self::Cycle => out.push_str(on(config.cycle)),
             Self::Interval => {
@@ -329,6 +343,8 @@ impl Settings {
             audio_setup,
             sensitivity,
             spectrum,
+            spectrum_color,
+            spectrum_palette,
             dimension,
             cycle,
             cycle_seconds,
