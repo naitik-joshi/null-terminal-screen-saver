@@ -1,0 +1,111 @@
+{
+  "cava_path": "/opt/homebrew/bin/cava",
+  "idle": {
+    "emulator_cpu": 10.234,
+    "emulator_rss_mib": 133.609,
+    "windowserver_cpu": 32.201,
+    "windowserver_rss_mib": 75.266,
+    "columns": 80,
+    "rows": 24,
+    "gpu_samples_pct": [
+      71,
+      69,
+      69
+    ]
+  },
+  "cases": [
+    {
+      "frames": 965,
+      "fps": 59.9962,
+      "p95_ms": 17.4,
+      "mean_work_ms": 0.0522,
+      "writes": 744,
+      "bytes": 80009,
+      "scene": "identity",
+      "requested_fps": 60,
+      "columns": 80,
+      "rows": 24,
+      "audio": false,
+      "measured_seconds": 12.012,
+      "pty_bytes": 54511,
+      "pty_kib_s": 4.432,
+      "emulator_cpu": 23.726,
+      "emulator_rss_mib": 95.5,
+      "windowserver_cpu": 33.133,
+      "windowserver_rss_mib": 62.0,
+      "app_cpu": 0.333,
+      "app_rss_mib": 4.828,
+      "gpu_samples_pct": [
+        71,
+        69,
+        63,
+        72
+      ],
+      "build": "current",
+      "emulator_increment_pp": 13.492,
+      "windowserver_increment_pp": 0.932
+    },
+    {
+      "frames": 962,
+      "fps": 59.8616,
+      "p95_ms": 17.3,
+      "mean_work_ms": 0.0719,
+      "writes": 958,
+      "bytes": 487208,
+      "scene": "rain",
+      "requested_fps": 60,
+      "columns": 80,
+      "rows": 24,
+      "audio": false,
+      "measured_seconds": 12.027,
+      "pty_bytes": 350116,
+      "pty_kib_s": 28.428,
+      "emulator_cpu": 22.616,
+      "emulator_rss_mib": 130.906,
+      "windowserver_cpu": 33.009,
+      "windowserver_rss_mib": 72.203,
+      "app_cpu": 0.499,
+      "app_rss_mib": 4.844,
+      "gpu_samples_pct": [
+        71,
+        70,
+        73,
+        73
+      ],
+      "build": "current",
+      "emulator_increment_pp": 12.382,
+      "windowserver_increment_pp": 0.808
+    },
+    {
+      "frames": 959,
+      "fps": 59.7225,
+      "p95_ms": 17.4,
+      "mean_work_ms": 0.0858,
+      "writes": 482,
+      "bytes": 1013896,
+      "scene": "inferno",
+      "requested_fps": 60,
+      "columns": 80,
+      "rows": 24,
+      "audio": false,
+      "measured_seconds": 12.013,
+      "pty_bytes": 758317,
+      "pty_kib_s": 61.643,
+      "emulator_cpu": 15.316,
+      "emulator_rss_mib": 134.109,
+      "windowserver_cpu": 19.229,
+      "windowserver_rss_mib": 75.703,
+      "app_cpu": 0.749,
+      "app_rss_mib": 6.047,
+      "gpu_samples_pct": [
+        72,
+        67,
+        69,
+        69
+      ],
+      "build": "current",
+      "emulator_increment_pp": 5.082,
+      "windowserver_increment_pp": -12.972
+    }
+  ]
+}

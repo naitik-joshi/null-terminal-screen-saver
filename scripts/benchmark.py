@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Measure a release build in a PTY, with optional output to a real terminal emulator."""
+"""Measure NULL's PTY traffic and process load, optionally in a visible emulator."""
 
 import argparse
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -18,33 +19,86 @@ import tty
 
 from terminal_check import LEAVE, Session
 
+SCENES = ("identity", "rain", "spectrum", "dimension", "inferno", "hyperspace")
+
 
 def process_stats(pid):
-    if not pid:
+    if pid is None:
         return None
-    try:
-        raw = subprocess.check_output(
-            ["ps", "-p", str(pid), "-o", "time=,rss="], text=True, stderr=subprocess.DEVNULL
-        ).split()
-        cpu = 0.0
-        for part in raw[0].replace("-", ":").split(":"):
-            cpu = cpu * 60 + float(part)
-        return cpu, int(raw[1]) / 1024
-    except (subprocess.CalledProcessError, IndexError):
-        return None
-
-
-def measured(source, start, end, wall):
-    if start is None or end is None:
-        return {}
-    return {source + "_cpu": (end[0] - start[0]) * 100 / wall, source + "_rss_mib": end[1]}
-
-
-def child_cava(pid):
-    match = subprocess.run(
-        ["pgrep", "-P", str(pid), "-x", "cava"], capture_output=True, text=True
+    result = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "time=,rss="], capture_output=True, text=True
     )
-    return int(match.stdout.split()[0]) if match.returncode == 0 else None
+    values = result.stdout.split()
+    if len(values) != 2:
+        return None
+    cpu = 0.0
+    for part in values[0].replace("-", ":").split(":"):
+        cpu = cpu * 60 + float(part)
+    return cpu, int(values[1]) / 1024
+
+
+def pid_of(name, parent=None):
+    flags = ["-P", str(parent)] if parent is not None else []
+    result = subprocess.run(["pgrep", *flags, "-x", name], capture_output=True, text=True)
+    pids = result.stdout.split()
+    if len(pids) == 1:
+        return int(pids[0])
+    listing = subprocess.run(
+        ["/bin/ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True
+    )
+    found = []
+    for line in listing.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and Path(parts[2]).name.casefold() == name.casefold():
+            if parent is None or int(parts[1]) == parent:
+                found.append(int(parts[0]))
+    return found[0] if len(found) == 1 else None
+
+
+def visible_emulator():
+    known = {"terminal", "ghostty", "ratty", "iterm2", "wezterm-gui", "alacritty", "kitty"}
+    pid = os.getppid()
+    for _ in range(12):
+        row = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "ppid=,comm="], capture_output=True, text=True
+        ).stdout.strip().split(None, 1)
+        if len(row) != 2 or int(row[0]) <= 1:
+            break
+        if Path(row[1]).name.casefold() in known:
+            return pid
+        pid = int(row[0])
+    program = os.environ.get("TERM_PROGRAM", "")
+    return pid_of("Terminal" if program == "Apple_Terminal" else program) if program else None
+
+
+def counters(emulator, windowserver, app=None, cava=None):
+    return {
+        name: process_stats(pid)
+        for name, pid in (("emulator", emulator), ("windowserver", windowserver),
+                          ("app", app), ("cava", cava))
+        if pid is not None
+    }
+
+
+def differences(start, end, seconds):
+    result = {}
+    for name, first in start.items():
+        last = end.get(name)
+        if first and last:
+            result[name + "_cpu"] = round((last[0] - first[0]) * 100 / seconds, 3)
+            result[name + "_rss_mib"] = round(last[1], 3)
+    return result
+
+
+def gpu_sample(enabled):
+    if enabled and sys.platform == "darwin":
+        result = subprocess.run(
+            ["/usr/sbin/ioreg", "-r", "-d", "1", "-w0", "-c", "AGXAccelerator"],
+            capture_output=True, text=True
+        )
+        match = re.search(r'"Device Utilization %"\s*=\s*(\d+)', result.stdout)
+        if match:
+            return int(match[1])
 
 
 def write_stdout(data):
@@ -53,7 +107,7 @@ def write_stdout(data):
 
 
 @contextmanager
-def forward_input(visible):
+def visible_input(visible):
     if not visible:
         yield None
         return
@@ -66,151 +120,194 @@ def forward_input(visible):
         termios.tcsetattr(fd, termios.TCSANOW, original)
 
 
-def sample(binary, workspace, scene, fps, size, audio, args):
+def sample(binary, work, scene, fps, size, audio, args):
     width, height = size
-    report_path = workspace / "frames.json"
-    report_path.unlink(missing_ok=True)
-    env = dict(os.environ, NULL_CONFIG=str(workspace / "config.toml"), NULL_FRAME_REPORT=str(report_path))
+    report = work / "frames.json"
+    report.unlink(missing_ok=True)
+    env = dict(os.environ, NULL_CONFIG=str(work / "config.toml"),
+               NULL_FRAME_REPORT=str(report), NULL_FRAME_WARMUP=str(args.warmup))
+    env.pop("NO_COLOR", None)
     if not args.visible:
         env.update(TERM="xterm-256color", COLORTERM="truecolor")
-        env.pop("NO_COLOR", None)
+    if args.indexed:
+        env.pop("COLORTERM", None)
     flags = [scene, "--fps", str(fps)]
     if not audio:
         flags.append("--no-audio")
-    emulator = args.emulator_pid if args.visible else None
-    em_start = process_stats(emulator)
-    from_time = time.monotonic()
-    with Session(binary, flags, env, width, height) as app, forward_input(args.visible) as input_fd:
+    if scene == "cacafire":
+        env["CACA_DRIVER"] = "ncurses"
+    if scene == "cmatrix":
+        flags = ["-u", str(max(1, round(100 / fps)))]
+    elif scene == "cacafire":
+        flags = []
+    with Session(binary, flags, env, width, height) as app, visible_input(args.visible) as input_fd:
         read_fds = [app.master] if input_fd is None else [app.master, input_fd]
-        current_size = size
-        resizes = 0
-        resized_at = 0.0
-        interrupted = False
-        cava = None
-        cava_start = None
-        cava_at = 0
+        window = None
+        started = time.monotonic()
+        measured_from = None
         quit_at = None
+        reading_bytes = 0
         remaining = b""
+        gpu = []
+        gpu_due = 0
+        first_frame = None
+        interrupted = False
+        invalid = False
         while True:
             now = time.monotonic()
-            elapsed = now - from_time
-            if audio and cava_start is None and 1.0 <= elapsed < args.seconds - 1 and now >= cava_at:
-                cava_at = now + 0.5
-                cava = child_cava(app.process.pid)
-                cava_start = process_stats(cava)
-                if cava_start is not None:
-                    cava_started = now
-            if args.visible and now >= resized_at:
-                resized_at = now + 0.2
-                updated_size = os.get_terminal_size()
-                if updated_size != current_size:
-                    current_size = updated_size
-                    resizes += 1
-                    app.size(*updated_size)
-                    app.process.send_signal(signal.SIGWINCH)
-            if (elapsed >= args.seconds or interrupted) and quit_at is None:
-                quit_at = now
-                cava_end = process_stats(cava)
-                em_end = process_stats(emulator)
-                app.send(b"q")
+            if measured_from is None and (interrupted or now - started >= args.warmup):
+                cava = pid_of("cava", app.process.pid) if audio else None
+                start = counters(args.emulator_pid, args.windowserver_pid, app.process.pid, cava)
+                measured_from = time.monotonic()
+                window = os.get_terminal_size() if args.visible else None
+            if measured_from is not None and quit_at is None:
+                if args.visible:
+                    invalid |= os.get_terminal_size() != window
+                if now >= gpu_due:
+                    device = gpu_sample(args.gpu)
+                    if device is not None:
+                        gpu.append(device)
+                    gpu_due = now + 4
+                if now - measured_from >= args.seconds or interrupted:
+                    quit_at = now
+                    end = counters(args.emulator_pid, args.windowserver_pid, app.process.pid, cava)
+                    app.send(b"q")
+                    if scene in ("cmatrix", "cacafire"):
+                        app.process.send_signal(signal.SIGTERM)
             readable = select.select(read_fds, [], [], 0.035)[0]
             if input_fd is not None and input_fd in readable:
                 keys = os.read(input_fd, 4096)
-                interrupted |= b"\x03" in keys or keys.lower() == b"q"
-                if keys and not interrupted:
-                    app.send(keys)
+                if b"\x03" in keys or keys.lower() == b"q":
+                    interrupted = True
             if app.master in readable:
                 data = os.read(app.master, 65536)
+                if first_frame is None and re.search(rb"\x1b\[\d+;\d+H", remaining + data):
+                    first_frame = (time.monotonic() - started) * 1000
                 if args.visible:
                     write_stdout(data)
-                if LEAVE in remaining + data:
+                if measured_from is not None and quit_at is None:
+                    reading_bytes += len(data)
+                if LEAVE in remaining + data and quit_at is not None:
                     break
                 remaining = data[-len(LEAVE):]
-            if elapsed > args.seconds + 4:
-                raise RuntimeError(f"{scene} at {width}x{height} failed to finish")
-        _, status, usage = os.wait4(app.process.pid, 0)
-        app.process.returncode = os.waitstatus_to_exitcode(status)
-        if app.process.returncode != 0:
+            if quit_at is not None and (app.process.poll() is not None or now - quit_at > 3):
+                break
+        if app.process.poll() is None:
+            app.process.wait(timeout=3)
+        if app.process.returncode != 0 and scene in SCENES:
             raise RuntimeError(f"NULL exited with status {app.process.returncode}")
-    wall = time.monotonic() - from_time
     if interrupted:
         raise KeyboardInterrupt
-    result = json.loads(report_path.read_text())
-    result.update(
-        scene=scene, requested_fps=fps, columns=width, rows=height, audio=audio,
-        wall_seconds=wall, resizes=resizes, final_columns=current_size[0], final_rows=current_size[1],
-        app_cpu=(usage.ru_utime + usage.ru_stime) * 100 / wall,
-        app_rss_mib=usage.ru_maxrss / (1024 * 1024 if sys.platform == "darwin" else 1024),
-    )
-    result.update(measured("emulator", em_start, em_end, quit_at - from_time))
-    if cava_start and cava_end:
-        result.update(measured("cava", cava_start, cava_end, quit_at - cava_started))
-        result["combined_cpu"] = result["app_cpu"] + result["cava_cpu"]
-        result["combined_rss_mib"] = result["app_rss_mib"] + result["cava_rss_mib"]
-    return result
+    if invalid:
+        raise RuntimeError("Outer terminal resized during measurement. Repeat with a stable window.")
+    wall = quit_at - measured_from
+    row = json.loads(report.read_text()) if report.exists() else {}
+    row.update(scene=scene, requested_fps=fps, columns=width, rows=height, audio=audio,
+               measured_seconds=round(wall, 3), pty_bytes=reading_bytes,
+               pty_kib_s=round(reading_bytes / wall / 1024, 3))
+    if first_frame is not None:
+        row["first_frame_ms"] = round(first_frame, 2)
+    row.update(differences(start, end, wall))
+    if "cava_cpu" in row:
+        row["combined_cpu"] = row["app_cpu"] + row["cava_cpu"]
+        row["combined_rss_mib"] = row["app_rss_mib"] + row["cava_rss_mib"]
+    if gpu:
+        row["gpu_samples_pct"] = gpu
+    return row
+
+
+def idle(args, size):
+    # Use the same alternate screen and physical grid as the animation cases.
+    # Cursor stays hidden so a blinking shell cursor cannot skew the baseline.
+    write_stdout(b"\x1b[?1049h\x1b[?25l\x1b[48;5;233m\x1b[2J\x1b[2;3H"
+                 b"\x1b[38;5;250mMeasuring the idle terminal. Animations start shortly.")
+    try:
+        time.sleep(args.warmup)
+        gpu = []
+        start = counters(args.emulator_pid, args.windowserver_pid)
+        before = time.monotonic()
+        while time.monotonic() - before < args.seconds:
+            device = gpu_sample(args.gpu)
+            if device is not None:
+                gpu.append(device)
+            time.sleep(min(4, max(0, args.seconds - (time.monotonic() - before))))
+        result = differences(start, counters(args.emulator_pid, args.windowserver_pid),
+                             time.monotonic() - before)
+        result.update(columns=size[0], rows=size[1])
+        if gpu:
+            result["gpu_samples_pct"] = gpu
+        return result
+    finally:
+        write_stdout(b"\x1b[0m\x1b[?25h\x1b[?1049l")
+
+
+def grid(text):
+    match = re.fullmatch(r"(\d+)x(\d+)", text.lower())
+    if not match or any(not 4 <= int(value) <= 512 for value in match.groups()):
+        raise argparse.ArgumentTypeError("use WIDTHxHEIGHT, with dimensions from 4 to 512")
+    return tuple(map(int, match.groups()))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/null"))
-    parser.add_argument("--seconds", type=float, default=8.0)
-    parser.add_argument("--scene", action="append", help="include only the given scenes")
+    parser.add_argument("--before", type=Path, help="also run the same matrix using a baseline build")
+    parser.add_argument("--seconds", type=float, default=15)
+    parser.add_argument("--warmup", type=float, default=5)
+    parser.add_argument("--scene", choices=(*SCENES, "cacafire", "cmatrix"), action="append")
+    parser.add_argument("--fps", choices=(15, 30, 60), type=int, action="append")
+    parser.add_argument("--grid", action="append", type=grid)
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--emulator-pid", type=int)
-    parser.add_argument("--wide", action="store_true", help="also measure dense and sparse scenes at larger sizes")
+    parser.add_argument("--gpu", action="store_true", help="sample readable macOS GPU counters")
+    parser.add_argument("--indexed", action="store_true", help="compare with 256-color escape sequences")
+    parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--wide", action="store_true", help="include a 180×54 headless grid")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
-    if args.seconds < 3:
-        parser.error("--seconds must be at least 3")
+    args.windowserver_pid = pid_of("WindowServer") if args.visible else None
+    if args.visible and args.emulator_pid is None:
+        args.emulator_pid = visible_emulator()
+        if args.emulator_pid is None:
+            print("Terminal PID unavailable. Measuring PTY traffic and NULL without emulator CPU.", file=sys.stderr)
+    if args.seconds < 3 or args.warmup < 0:
+        parser.error("measure for at least 3 seconds with a nonnegative warm-up")
     if args.visible and not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("--visible needs an interactive terminal")
-    binary = args.binary.resolve()
+    outer = os.get_terminal_size() if args.visible else None
+    grids = args.grid or ([outer] if outer else [(120, 36), (180, 54)] if args.wide else [(120, 36)])
+    if outer and any(w > outer.columns or h > outer.lines for w, h in grids):
+        parser.error(f"outer window must be at least as large as the requested grid; got {outer}")
+    scenes = args.scene or ["identity", "rain", "inferno"]
+    rates = args.fps or [15, 30, 60]
 
     with tempfile.TemporaryDirectory(prefix="null-benchmark-") as folder:
         work = Path(folder)
         (work / "config.toml").write_text("")
-        idle = {}
-        if args.visible:
-            size = os.get_terminal_size()
-            # Let the window, PTY, and font/graphics caches warm up before measuring.
-            sample(binary, work, "rain", 60, size, False, args)
-            idle_started = time.monotonic()
-            em_start = process_stats(args.emulator_pid)
-            time.sleep(4)
-            idle = measured("emulator", em_start, process_stats(args.emulator_pid), time.monotonic() - idle_started)
-            cases = [("rain", fps, size, False) for fps in (15, 30, 60)]
-            if args.wide:
-                cases += [(scene, 60, size, False) for scene in ("identity", "inferno")]
-        else:
-            cases = [
-                ("rain", fps, size, False) for size in ((80, 24), (120, 36), (180, 54))
-                for fps in (15, 30, 60)
-            ]
-            cases.extend((scene, 60, (120, 36), False) for scene in
-                         ("identity", "spectrum", "dimension", "inferno", "hyperspace"))
-            cases.extend(("spectrum", 60, size, True) for size in ((120, 36), (180, 54)))
-            if args.wide:
-                cases += [(scene, 60, (240, 80), False) for scene in ("identity", "rain", "inferno")]
-        if args.scene:
-            cases = [case for case in cases if case[0] in args.scene]
-            if not cases:
-                parser.error("none of the requested scenes are in the benchmark matrix")
-        results = []
-        for scene, fps, size, audio in cases:
-            row = sample(binary, work, scene, fps, size, audio, args)
-            results.append(row)
-            print(
-                f"{scene:10} {size[0]:3}x{size[1]:3} {fps:2} → {row['fps']:5.1f} FPS  "
-                f"p95 {row['p95_ms']:5.1f} ms  CPU {row['app_cpu']:5.2f}%  "
-                f"RSS {row['app_rss_mib']:5.2f} MiB"
-                + (f"  emulator CPU {row['emulator_cpu']:5.2f}%" if "emulator_cpu" in row else ""),
-                flush=True,
-            )
-        if args.out:
-            args.out.write_text(json.dumps(
-                {"cava_path": shutil.which("cava"), "emulator_idle": idle, "cases": results},
-                indent=2,
-            ) + "\n")
+        baseline = idle(args, grids[0]) if args.visible else {}
+        rows = []
+        for label, binary in [("before", args.before), ("current", args.binary)]:
+            if binary is None:
+                continue
+            for size in grids:
+                for scene in scenes:
+                    for fps in rates:
+                        path = Path(shutil.which(scene)) if scene not in SCENES else binary
+                        row = sample(path.resolve(), work, scene, fps, size, args.audio, args)
+                        row["build"] = label
+                        for name in ("emulator", "windowserver"):
+                            key = name + "_cpu"
+                            if key in row and key in baseline:
+                                row[name + "_increment_pp"] = round(row[key] - baseline[key], 3)
+                        rows.append(row)
+                        print(f"{label:7} {scene:10} {size[0]}×{size[1]} {fps:2} "
+                              f"{row.get('fps', 0):5.1f} cadence, {row['pty_kib_s']:7.2f} KiB/s, "
+                              f"app {row.get('app_cpu', 0):5.2f}% CPU", flush=True)
+                        if args.out:
+                            args.out.write_text(json.dumps(
+                                {"cava_path": shutil.which("cava"), "idle": baseline, "cases": rows},
+                                indent=2,
+                            ) + "\n")
 
 
 if __name__ == "__main__":
