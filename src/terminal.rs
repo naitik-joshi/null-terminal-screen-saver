@@ -57,6 +57,11 @@ impl Frame {
     }
 
     #[cfg(test)]
+    pub fn marked(&self, x: i32, y: i32) -> bool {
+        self.cells[(y * self.w + x) as usize] != BLANK
+    }
+
+    #[cfg(test)]
     pub fn occupied(&self) -> usize {
         self.cells.iter().filter(|cell| **cell != BLANK).count()
     }

@@ -307,7 +307,16 @@ impl Typography {
         let sweep = ((age * 0.57).fract() * 1.34) - 0.17;
         let bass = audio.bass.sqrt().clamp(0.0, 1.0);
         let stretch = 1.0 + bass * 0.115;
-        let mid = self.width as f32 * 0.5;
+        // Map shared edges, not point centers. Adjacent source cells then cover a
+        // continuous interval even when bass expands a row by several columns.
+        let width = (self.width as f32 * stretch).round() as i32;
+        let origin = (x - (width - self.width) / 2).clamp(2, f.w - 2 - width);
+        let edge = |col: i32| origin + (col as f32 * stretch).round() as i32;
+        let clipped = |f: &mut Frame, px, py, ch, ink| {
+            if px >= 2 && px < f.w - 2 && py >= 0 && py < f.h {
+                f.put(px, py, ch, ink);
+            }
+        };
         let seam = if self.strike > 0.18 {
             1.07 - self.strike * 0.86
         } else {
@@ -320,15 +329,17 @@ impl Typography {
                 let row = point.y as f32 / self.height as f32;
                 if (row - seam).abs() < 0.22 {
                     let dx = (impact * 7.0).ceil() as i32;
-                    let px = x + ((point.x as f32 - mid) * stretch + mid).round() as i32;
+                    let px = edge(point.x);
                     let line = if config.ascii { ':' } else { '·' };
-                    f.put(
+                    clipped(
+                        f,
                         px - dx,
                         y + point.y - 1,
                         line,
                         shade(2, 0.39 + impact * 0.42),
                     );
-                    f.put(
+                    clipped(
+                        f,
                         px + dx,
                         y + point.y + 1,
                         line,
@@ -347,20 +358,22 @@ impl Typography {
                 let offset = (1.0 - (normalized - seam).abs() * 6.4).max(0.0);
                 slip = (impact * offset * 7.2).round() as i32
                     * if (point.y / 2) & 1 == 0 { 1 } else { -1 };
+                slip = slip.clamp(2 - origin, f.w - 2 - origin - width);
             }
             let column = point.x as f32 / self.width as f32;
             let reveal_at = column.mul_add(0.74, normalized * 0.18);
             let mask = ease((curtain - reveal_at + 0.09) * 10.0)
                 * (1.0 - ease((release - (1.0 - reveal_at)) * 8.0));
             let scan = (1.0 - (column - sweep + normalized * 0.11).abs() * 8.5).max(0.0);
-            let px = x + ((point.x as f32 - mid) * stretch + mid).round() as i32;
+            let px = edge(point.x);
             let py = y + row;
             if mask < 0.87 {
                 if point.grain & 7 == 0 {
                     let scatter = ((1.0 - mask) * 9.0).round() as i32;
                     let direction = if point.grain & 8 == 0 { -1 } else { 1 };
                     let side = (point.grain % 7) as i32 - 3;
-                    f.put(
+                    clipped(
+                        f,
                         px - scatter * 2,
                         py + scatter * direction + side,
                         '.',
@@ -396,16 +409,74 @@ impl Typography {
                 '·'
             };
             let wave = (scan * audio.mids.sqrt() * 0.38 + ridge * 0.27 + bass * 0.17).min(0.61);
-            f.put(
-                px + slip,
-                py,
-                glyph,
-                shade(layer, (0.13 + light * 0.66 + wave + impact * 0.10) * mask),
-            );
+            let ink = shade(layer, (0.13 + light * 0.66 + wave + impact * 0.10) * mask);
+            for dest in px..edge(point.x + 1) {
+                f.put(dest + slip, py, glyph, ink);
+            }
         }
     }
 }
 
 fn count(text: &str, width: i32) -> i32 {
     (text.chars().count() as i32).min(width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanded_strokes_cover_their_full_span_and_respect_margins() {
+        for (w, h) in [(80, 24), (150, 40), (211, 49)] {
+            let mut text = Typography::default();
+            text.prepare("NULL", w, h);
+            for bass in [0.0, 0.09, 0.46, 1.0] {
+                let stretch = 1.0 + f32::sqrt(bass) * 0.115;
+                let expanded = (text.width as f32 * stretch).round() as i32;
+                for x in [2, (w - text.width) / 2, w - 2 - text.width] {
+                    let origin = (x - (expanded - text.width) / 2).clamp(2, w - 2 - expanded);
+                    let mut frame = Frame::new(w as u16, h as u16);
+                    text.compose(
+                        &mut frame,
+                        &Config::default(),
+                        x,
+                        2,
+                        6.0,
+                        Signal {
+                            bass,
+                            ..Signal::default()
+                        },
+                    );
+                    for point in &text.points {
+                        let start = (point.x as f32 * stretch).round() as i32;
+                        let end = ((point.x + 1) as f32 * stretch).round() as i32;
+                        for col in start..end {
+                            assert!(frame.marked(origin + col, 2 + point.y));
+                        }
+                    }
+                    for age in [0.6, 6.0, 13.6, 15.8] {
+                        frame.clear();
+                        text.compose(
+                            &mut frame,
+                            &Config::default(),
+                            x,
+                            2,
+                            age,
+                            Signal {
+                                bass,
+                                ..Signal::default()
+                            },
+                        );
+                        for row in 0..h {
+                            assert!(
+                                [0, 1, w - 2, w - 1]
+                                    .iter()
+                                    .all(|&col| !frame.marked(col, row))
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
