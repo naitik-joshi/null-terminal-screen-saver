@@ -3,7 +3,7 @@ use std::f32::consts::{PI, TAU};
 use crate::{
     config::{DimensionObject, Palette},
     terminal::Frame,
-    theme::shade,
+    theme::{INK, shade},
 };
 
 use super::SceneFrame;
@@ -21,6 +21,9 @@ pub struct Dimension {
     sphere: Vec<Surface>,
     cube: Vec<Surface>,
     depth: Vec<f32>,
+    colors: Vec<u8>,
+    mesh_size: usize,
+    pointer: f32,
     theta: f32,
     phi: f32,
     age: f32,
@@ -30,19 +33,19 @@ pub struct Dimension {
 
 impl Dimension {
     pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
-        if self.torus.is_empty() {
-            (self.torus, self.sphere, self.cube) = geometry();
+        let mesh_size = (f.h as usize / 8 * 16 + 48).clamp(48, 144);
+        if self.mesh_size != mesh_size {
+            self.mesh_size = mesh_size;
+            (self.torus, self.sphere, self.cube) = geometry(mesh_size);
         }
-        let cells = (f.w * f.h) as usize;
-        self.depth.resize(cells, f32::NEG_INFINITY);
-        self.depth.fill(f32::NEG_INFINITY);
 
         self.age += ctx.dt;
         let intensity = f32::from(ctx.config.intensity) * 0.01;
         let pointer = ctx.mouse.map_or(0.0, |(x, _)| x as f32 / f.w as f32 - 0.5);
+        self.pointer += (pointer - self.pointer) * (ctx.dt * 3.1).min(1.0);
         self.theta =
             (self.theta + ctx.dt * (0.23 + intensity * 0.34 + ctx.audio.bass * 0.48)) % TAU;
-        self.phi = (self.phi + ctx.dt * (0.16 + ctx.audio.mids * 0.32 + pointer * 0.20)) % TAU;
+        self.phi = (self.phi + ctx.dt * (0.16 + ctx.audio.mids * 0.32 + self.pointer * 0.32)) % TAU;
         let (sa, ca) = (self.theta + 0.37).sin_cos();
         let (sb, cb) = (self.phi + 0.88).sin_cos();
         let rotate = |[x, y, z]: Point| {
@@ -63,11 +66,17 @@ impl Dimension {
         }
         self.morph = (self.morph + ctx.dt * 2.5).min(1.0);
         let ease = self.morph * self.morph * (3.0 - self.morph * 2.0);
-        let blend = if ctx.config.dimension == DimensionObject::Auto {
-            ((12.0 - phase) * 2.0).clamp(0.18, 1.0).min(ease.max(0.18))
-        } else {
-            ease.max(0.22)
-        };
+        let blend = ease.max(0.22);
+        let detailed = index < 2 && !ctx.config.ascii;
+        let sub = if detailed { 2 } else { 1 };
+        let rows = f.h * sub;
+        let cells = (f.w * rows) as usize;
+        self.depth.resize(cells, f32::NEG_INFINITY);
+        self.depth.fill(f32::NEG_INFINITY);
+        if detailed {
+            self.colors.resize(cells, INK);
+            self.colors.fill(INK);
+        }
         let mesh = [&self.torus, &self.sphere, &self.cube][index];
         let radius = (f.h as f32 * 0.40).min(f.w as f32 * 0.235).min(50.0);
         let scale = radius * (0.82 + 0.23 * intensity + 0.16 * ctx.audio.beat + blend * 0.07);
@@ -98,7 +107,9 @@ impl Dimension {
         } else {
             ['·', '⠂', '⠒', '+', '⠿', '░', '▒', '▓']
         };
-        let deform = ctx.audio.treble * 0.14 + ctx.audio.beat * 0.047;
+        let deform = ctx.audio.treble * 0.11 + ctx.audio.beat * 0.032;
+        let deformation_phase = self.age * 1.2;
+        let exposure = 0.13 * ctx.audio.energy;
 
         for item in mesh.iter().step_by(stride) {
             let [x, y, z] = rotate(item.p);
@@ -107,18 +118,26 @@ impl Dimension {
                 continue;
             }
             let lens = 4.0 / (4.0 - z);
-            let dx = (center.0
-                + x * lens * scale * 1.94 * (1.0 + (y * 3.1 + self.age * 1.2).sin() * deform))
-                .round() as i32;
-            let dy = (center.1 + y * lens * scale).round() as i32;
-            if dx < 0 || dx >= f.w || dy < 0 || dy >= f.h {
+            let bulge = if deform > 0.003 {
+                1.0 + (y * 3.1 + deformation_phase).sin() * deform
+            } else {
+                1.0
+            };
+            let dx = (center.0 + x * lens * scale * 1.94 * bulge).round() as i32;
+            let projected = center.1 + y * lens * scale;
+            let dy = if detailed {
+                (projected * 2.0 + 0.5).floor() as i32
+            } else {
+                projected.round() as i32
+            };
+            if dx < 0 || dx >= f.w || dy < 0 || dy >= rows {
                 continue;
             }
-            let slot = &mut self.depth[(dy * f.w + dx) as usize];
-            if z <= *slot {
+            let address = (dy * f.w + dx) as usize;
+            if z <= self.depth[address] {
                 continue;
             }
-            *slot = z;
+            self.depth[address] = z;
             let light = if index == 2 {
                 0.42 + (z + 1.1) * 0.27
             } else {
@@ -138,29 +157,52 @@ impl Dimension {
             } else {
                 1
             };
-            let ch = gradient[(light.clamp(0.0, 1.0) * (gradient.len() - 1) as f32) as usize];
-            let tone = ((light + ctx.audio.energy * 0.13) * 6.0).round() / 6.0;
-            f.put(dx, dy, ch, shade(lane, tone * blend));
+            let tone = ((light + exposure) * 8.0).round() * 0.125;
+            let ink = shade(lane, tone * blend);
+            if detailed {
+                self.colors[address] = ink;
+            } else {
+                let ch = gradient[(light.clamp(0.0, 1.0) * (gradient.len() - 1) as f32) as usize];
+                f.put(dx, dy, ch, ink);
+            }
+        }
+        if detailed {
+            for row in 0..f.h {
+                let top = (row * 2 * f.w) as usize;
+                let bottom = top + f.w as usize;
+                for x in 0..f.w as usize {
+                    let upper = self.colors[top + x];
+                    let lower = self.colors[bottom + x];
+                    if upper != INK || lower != INK {
+                        f.halves(x as i32, row, upper, lower);
+                    }
+                }
+            }
         }
     }
 }
 
-fn geometry() -> (Vec<Surface>, Vec<Surface>, Vec<Surface>) {
-    let mut torus = Vec::with_capacity(108 * 55);
-    let mut sphere = Vec::with_capacity(108 * 56);
+fn geometry(segments: usize) -> (Vec<Surface>, Vec<Surface>, Vec<Surface>) {
+    let rings = (segments / 2).max(24);
+    let mut torus = Vec::with_capacity(segments * rings);
+    let mut sphere = Vec::with_capacity(segments * (rings + 1));
     let mut cube = Vec::with_capacity(12 * 36);
-    for segment in 0..108 {
-        let (sy, cy) = (segment as f32 / 108.0 * TAU).sin_cos();
-        for ring in 0..55 {
-            let (sr, cr) = (ring as f32 / 55.0 * TAU).sin_cos();
+    let torus_ring: Vec<_> = (0..rings)
+        .map(|i| (i as f32 / rings as f32 * TAU).sin_cos())
+        .collect();
+    let sphere_ring: Vec<_> = (0..=rings)
+        .map(|i| (i as f32 / rings as f32 * PI).sin_cos())
+        .collect();
+    for segment in 0..segments {
+        let (sy, cy) = (segment as f32 / segments as f32 * TAU).sin_cos();
+        for &(sr, cr) in &torus_ring {
             let r = 0.68 + 0.29 * cr;
             torus.push(Surface {
                 p: [r * cy, 0.29 * sr, r * sy],
                 normal: [cr * cy, sr, cr * sy],
             });
         }
-        for meridian in 0..56 {
-            let (sl, cl) = (meridian as f32 / 55.0 * PI).sin_cos();
+        for &(sl, cl) in &sphere_ring {
             let normal = [sl * cy, cl, sl * sy];
             sphere.push(Surface {
                 p: normal.map(|x| x * 0.87),

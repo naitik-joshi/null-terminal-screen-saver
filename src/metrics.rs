@@ -58,6 +58,8 @@ pub struct FrameReport {
     skipped: u64,
     coalesced: u64,
     missed: u64,
+    audio_frames: u64,
+    pointer_frames: u64,
     work: Duration,
     generated_at: Intervals,
     completed_at: Intervals,
@@ -79,6 +81,8 @@ impl FrameReport {
             skipped: 0,
             coalesced: 0,
             missed: 0,
+            audio_frames: 0,
+            pointer_frames: 0,
             work: Duration::ZERO,
             generated_at: Intervals::default(),
             completed_at: Intervals::default(),
@@ -104,6 +108,13 @@ impl FrameReport {
         self.work += work;
     }
 
+    pub fn activity(&mut self, presence: f32, pointer: bool) {
+        if self.first.is_some() {
+            self.audio_frames += u64::from(presence > 0.22);
+            self.pointer_frames += u64::from(pointer);
+        }
+    }
+
     pub fn completed(&mut self, transport: Transport) {
         if let (Some((first, _)), Some(at)) = (self.first, transport.last_complete)
             && at >= first
@@ -125,7 +136,7 @@ impl FrameReport {
         let count = transport.completed - initial.completed;
         let payload = serde_json::json!({
             "frames": self.frames, "skipped": self.skipped, "coalesced": self.coalesced,
-            "missed": self.missed, "writes": count, "slices": transport.slices - initial.slices,
+            "missed": self.missed, "audio_frames": self.audio_frames, "pointer_frames": self.pointer_frames, "writes": count, "slices": transport.slices - initial.slices,
             "syscalls": transport.writes - initial.writes, "bytes": transport.bytes - initial.bytes,
             "stalls": transport.stalls - initial.stalls, "fps": self.generated_at.count as f64 / seconds,
             "completed_fps": count as f64 / seconds, "p50_ms": self.generated_at.percentile(50),

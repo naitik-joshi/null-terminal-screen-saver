@@ -554,43 +554,26 @@ impl Renderer {
                     .max(Duration::from_millis(2));
             return Ok(());
         }
-        let mut left = count;
-        let mut written = 0;
-        let mut stalled = false;
-        // In particular, Darwin PTYs can accept only a short prefix at a time.
-        // Drain a bounded burst between input checks and yield on the first EAGAIN.
-        for _ in 0..4 {
-            if left == 0 {
-                break;
+        let end = self.offset + count;
+        #[cfg(windows)]
+        let end = {
+            let mut end = end;
+            while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
+                end -= 1;
             }
-            let end = self.offset + left;
-
-            #[cfg(windows)]
-            let end = {
-                let mut end = end;
-                while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
-                    end -= 1;
-                }
-                end
-            };
-            self.stats.writes += 1;
-            let n = terminal.output.write(&self.bytes[self.offset..end])?;
-            if n == 0 {
-                stalled = true;
-                break;
-            }
-            self.offset += n;
-            left -= n;
-            written += n;
-        }
+            end
+        };
+        self.stats.writes += 1;
+        let written = terminal.output.write(&self.bytes[self.offset..end])?;
+        self.offset += written;
         self.credit -= written as f64;
         self.stats.bytes += written as u64;
         if self.offset == self.bytes.len() {
             self.stats.completed += 1;
             self.stats.last_complete = Some(Instant::now());
         }
-        self.stats.stalls += u64::from(stalled);
         if written == 0 {
+            self.stats.stalls += 1;
             self.blocked = self.blocked.saturating_add(1);
             if self.blocked >= 5 {
                 self.rate = (self.rate * 3 / 4).max(self.ceiling / 4);
@@ -604,7 +587,7 @@ impl Renderer {
         } else {
             self.blocked = 0;
             self.rate = (self.rate + written as u64 / 2).min(self.ceiling);
-            self.write_due = now + Duration::from_micros(if stalled { 540 } else { 180 });
+            self.write_due = now + Duration::from_micros(350);
         }
         Ok(())
     }
@@ -746,33 +729,59 @@ fn bridge(cells: &[Cell], mut state: (u8, u8), colors: &Colors) -> bool {
     let limit = move_cost(cells.len());
     let mut cost = 0;
     for &cell in cells {
-        let (ink, paper) = cell_colors(cell, state, colors);
-        cost += cell.glyph.len_utf8();
-        if ink != state.0 {
-            cost += colors.foreground(ink).len();
-        }
-        if paper != state.1 {
-            cost += colors.paper(paper).len() - usize::from(ink != state.0) * 2;
-        }
+        let (glyph, next) = rendition(cell, state, colors);
+        cost += glyph.len_utf8() + color_cost(colors, state, next);
         if cost >= limit {
             return false;
         }
-        state = (ink, paper);
+        state = next;
     }
     true
 }
 
-fn cell_colors(cell: Cell, state: (u8, u8), colors: &Colors) -> (u8, u8) {
-    let ink = if cell.ink == INK {
+fn color_cost(colors: &Colors, state: (u8, u8), next: (u8, u8)) -> usize {
+    let foreground = next.0 != state.0;
+    let background = next.1 != state.1;
+    let fg = if foreground {
+        colors.foreground(next.0).len()
+    } else {
+        0
+    };
+    let bg = if background {
+        colors.paper(next.1).len()
+    } else {
+        0
+    };
+    fg + bg - usize::from(fg > 0 && bg > 0) * 2
+}
+
+fn rendition(cell: Cell, state: (u8, u8), colors: &Colors) -> (char, (u8, u8)) {
+    let foreground = if cell.ink == INK {
         state.0
     } else {
         colors.key(cell.ink)
     };
-    (ink, colors.key(cell.paper))
+    let normal = (foreground, colors.key(cell.paper));
+    match cell.glyph {
+        '▀' if normal.0 != INK && normal.1 != INK => {
+            let swapped = (normal.1, normal.0);
+            if color_cost(colors, state, swapped) < color_cost(colors, state, normal) {
+                return ('▄', swapped);
+            }
+        }
+        '█' if normal.0 != INK => {
+            let solid = (state.0, normal.0);
+            if color_cost(colors, state, solid) + 1 < color_cost(colors, state, normal) + 3 {
+                return (' ', solid);
+            }
+        }
+        _ => {}
+    }
+    (cell.glyph, normal)
 }
 
 fn push_cell(bytes: &mut Vec<u8>, state: &mut (u8, u8), cell: Cell, colors: &Colors) {
-    let (ink, paper) = cell_colors(cell, *state, colors);
+    let (glyph, (ink, paper)) = rendition(cell, *state, colors);
     let fg = if ink != state.0 {
         colors.foreground(ink)
     } else {
@@ -792,8 +801,8 @@ fn push_cell(bytes: &mut Vec<u8>, state: &mut (u8, u8), cell: Cell, colors: &Col
         bytes.extend_from_slice(bg);
     }
     *state = (ink, paper);
-    let mut glyph = [0; 4];
-    bytes.extend_from_slice(cell.glyph.encode_utf8(&mut glyph).as_bytes());
+    let mut encoded = [0; 4];
+    bytes.extend_from_slice(glyph.encode_utf8(&mut encoded).as_bytes());
 }
 
 fn output_budget(w: u16, h: u16) -> u64 {

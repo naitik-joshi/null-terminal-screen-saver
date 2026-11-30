@@ -60,6 +60,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     capture.configure(&config, true);
 
     let mut mouse = None;
+    let mut pointer_at = Instant::now();
     let mut time = 0.0;
     let mut transition = 1.0_f32;
     let mut since_scene = 0.0;
@@ -167,12 +168,16 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             }
             frame.clear();
             let (audio, audio_status) = capture.sample(dt, config.sensitivity);
+            let active_pointer = (now.saturating_duration_since(pointer_at)
+                < Duration::from_secs(2))
+            .then_some(mouse)
+            .flatten();
             let context = SceneFrame {
                 dt,
                 time,
                 config: &config,
                 audio,
-                mouse,
+                mouse: active_pointer,
             };
             scenes.draw(&mut frame, &context);
             typography.draw(&mut frame, config.scene, &config, time, audio);
@@ -237,6 +242,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 let work = now.elapsed();
                 if let Some(report) = &mut report {
                     report.generated(now, work, coalesced, missed, renderer.stats);
+                    report.activity(audio.presence, active_pointer.is_some());
                 }
                 let adapted = pacing.observe(now, work, coalesced);
                 next = if adapted {
@@ -447,6 +453,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                     let origin = viewport_origin(w, h);
                     let x = i32::from(event.column) - i32::from(origin.0);
                     let y = i32::from(event.row) - i32::from(origin.1);
+                    pointer_at = now;
                     mouse =
                         ((0..frame.w).contains(&x) && (0..frame.h).contains(&y)).then_some((x, y));
                 }

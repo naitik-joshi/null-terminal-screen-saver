@@ -10,6 +10,7 @@ pub struct Inferno {
     heat: Vec<f32>,
     next: Vec<f32>,
     vents: Vec<f32>,
+    tongues: Vec<f32>,
     grid: (usize, usize),
     rng: Rng,
     remainder: f32,
@@ -21,6 +22,7 @@ impl Inferno {
             heat: Vec::new(),
             next: Vec::new(),
             vents: Vec::new(),
+            tongues: Vec::new(),
             grid: (0, 0),
             rng: Rng::new(seed),
             remainder: 0.0,
@@ -41,6 +43,7 @@ impl Inferno {
             self.heat.fill(0.0);
             self.next.resize(width * height, 0.0);
             self.vents.resize(width, 0.0);
+            self.tongues.resize(width, 0.0);
             for warm in (1..=(height + 5)).rev() {
                 self.step(
                     ctx.time - warm as f32 * STEP,
@@ -80,17 +83,18 @@ impl Inferno {
         };
         for rise in 0..(height / 2).min(base as usize + 1) {
             let row = base - rise as i32;
+            let mut lower = temperature(rise * 2, 0);
+            let mut upper = temperature(rise * 2 + 1, 0);
             for col in 0..width {
-                let lower = temperature(rise * 2, col);
-                let upper = temperature(rise * 2 + 1, col);
                 let right = (col + 1).min(width - 1);
+                let next_upper = temperature(rise * 2 + 1, right);
+                let next_lower = temperature(rise * 2, right);
                 let pairs = [
                     (upper, lower),
-                    (
-                        (upper + temperature(rise * 2 + 1, right)) * 0.5,
-                        (lower + temperature(rise * 2, right)) * 0.5,
-                    ),
+                    ((upper + next_upper) * 0.5, (lower + next_lower) * 0.5),
                 ];
+                upper = next_upper;
+                lower = next_lower;
                 for (offset, (upper, lower)) in pairs.into_iter().enumerate() {
                     let x = (col * 2 + offset) as i32;
                     if x >= canvas {
@@ -145,16 +149,20 @@ impl Inferno {
     fn step(&mut self, time: f32, intensity: f32, bass: f32, mouse: Option<(i32, i32)>) {
         let (width, height) = self.grid;
         let plume = 0.79 + intensity * 0.20 + bass * 0.20;
+        let flutter = (time * 1.55).sin() * 1.3;
+        let wind = (time * 0.69).sin();
+        let cooling = (0.53 - bass * 0.19) / height as f32;
         for col in 0..width {
             let x = col as f32 / (width - 1) as f32;
             let rim = (12.0 * x * (1.0 - x)).clamp(0.0, 1.0);
-            let rolls = (x * 37.0 + (time * 1.55).sin() * 1.3).sin() * 0.54
+            let rolls = (x * 37.0 + flutter).sin() * 0.54
                 + (x * 61.0 - time * 2.1).sin() * 0.27
                 + (x * 18.5 + time * 1.04).cos() * 0.19;
             let vent = (0.42 + rolls * 0.75).clamp(0.0, 1.0);
             let fuel = (0.31 + vent * 0.58 + self.rng.unit() * 0.09) * rim * plume;
             self.vents[col] = self.vents[col] * 0.74 + fuel * 0.26;
             self.next[col] = self.vents[col] * 1.39;
+            self.tongues[col] = 0.17 + self.vents[col].powi(2) * 1.04 + bass * 0.17;
         }
         for rise in 1..height {
             let age = rise as f32 / height as f32;
@@ -163,29 +171,28 @@ impl Inferno {
                 curl * (0.54 + bass * 0.33) + (time * 0.43 + rise as f32 * 0.13).cos() * 0.31;
             let below = (rise - 1) * width;
             let lower = rise.saturating_sub(3) * width;
+            let shift = (-(curl + wind) * age * 6.4).round() as i32;
+            let a = 0.17 + drift * 0.16;
+            let b = 0.17 - drift * 0.16;
+            let near = mouse.and_then(|(x, y)| {
+                let reach = 12.0 - y.abs_diff(rise as i32) as f32 * 2.0;
+                (reach > 0.0).then_some((x, reach))
+            });
             for col in 0..width {
                 let l = col.saturating_sub(1);
                 let r = (col + 1).min(width - 1);
                 let noise = self.rng.unit();
-                let a = 0.17 + drift * 0.16;
-                let b = 0.17 - drift * 0.16;
+
                 let lifted = self.heat[below + l] * a
                     + self.heat[below + r] * b
                     + self.heat[below + col] * 0.44
                     + self.heat[lower + col] * 0.22;
-                let point = mouse.map_or(0.0, |(x, y)| {
-                    (1.0 - (x.abs_diff((col * 2) as i32) as f32
-                        + y.abs_diff(rise as i32) as f32 * 2.0)
-                        / 12.0)
-                        .max(0.0)
-                        * 0.12
+                let point = near.map_or(0.0, |(x, reach)| {
+                    (reach - x.abs_diff((col * 2) as i32) as f32).max(0.0) * 0.01
                 });
-                let source = (col as f32 - (curl + (time * 0.69).sin()) * age * 6.4)
-                    .round()
-                    .clamp(0.0, (width - 1) as f32) as usize;
-                let tongue = 0.17 + self.vents[source].powi(2) * 1.04 + bass * 0.17;
-                let feather = (age - tongue).max(0.0) * 0.20;
-                let cooling = (0.88 + noise * 0.87) * (0.53 - bass * 0.19) / height as f32;
+                let source = (col as i32 + shift).clamp(0, (width - 1) as i32) as usize;
+                let feather = (age - self.tongues[source]).max(0.0) * 0.20;
+                let cooling = (0.88 + noise * 0.87) * cooling;
                 self.next[rise * width + col] =
                     (lifted + point - cooling - feather - noise * 0.005).max(0.0);
             }
