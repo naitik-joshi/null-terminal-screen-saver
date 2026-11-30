@@ -1,0 +1,102 @@
+{
+  "grid": [
+    150,
+    40
+  ],
+  "painted": [
+    144,
+    34
+  ],
+  "cases": [
+    {
+      "style": "idle",
+      "draws_s": 0.0,
+      "kib_s": 0.0,
+      "emulator_cpu": 0.874,
+      "emulator_rss_mib": 74.578,
+      "windowserver_cpu": 37.85,
+      "windowserver_rss_mib": 106.969
+    },
+    {
+      "style": "spaces",
+      "draws_s": 59.97432567338206,
+      "kib_s": 694.5073767919575,
+      "emulator_cpu": 41.607,
+      "emulator_rss_mib": 77.797,
+      "windowserver_cpu": 36.234,
+      "windowserver_rss_mib": 107.047
+    },
+    {
+      "style": "blocks",
+      "draws_s": 59.85041644145261,
+      "kib_s": 1265.3921054271962,
+      "emulator_cpu": 44.982,
+      "emulator_rss_mib": 64.266,
+      "windowserver_cpu": 35.985,
+      "windowserver_rss_mib": 108.625
+    },
+    {
+      "style": "halves",
+      "draws_s": 59.872637216187904,
+      "kib_s": 1587.9112124191709,
+      "emulator_cpu": 41.123,
+      "emulator_rss_mib": 81.797,
+      "windowserver_cpu": 41.373,
+      "windowserver_rss_mib": 87.797
+    },
+    {
+      "style": "positioned",
+      "draws_s": 59.99500604570191,
+      "kib_s": 981.1292687903557,
+      "emulator_cpu": 43.496,
+      "emulator_rss_mib": 81.188,
+      "windowserver_cpu": 32.122,
+      "windowserver_rss_mib": 88.094
+    },
+    {
+      "style": "positioned",
+      "draws_s": 59.995064775933436,
+      "kib_s": 981.1302292361146,
+      "emulator_cpu": 44.246,
+      "emulator_rss_mib": 57.203,
+      "windowserver_cpu": 33.997,
+      "windowserver_rss_mib": 84.078
+    },
+    {
+      "style": "halves",
+      "draws_s": 59.97853643329779,
+      "kib_s": 1590.7198168510756,
+      "emulator_cpu": 48.483,
+      "emulator_rss_mib": 72.938,
+      "windowserver_cpu": 33.613,
+      "windowserver_rss_mib": 84.625
+    },
+    {
+      "style": "blocks",
+      "draws_s": 59.97826974542861,
+      "kib_s": 1268.0952538950485,
+      "emulator_cpu": 46.733,
+      "emulator_rss_mib": 72.875,
+      "windowserver_cpu": 34.113,
+      "windowserver_rss_mib": 84.406
+    },
+    {
+      "style": "spaces",
+      "draws_s": 59.97670373628089,
+      "kib_s": 694.5349149461122,
+      "emulator_cpu": 43.108,
+      "emulator_rss_mib": 72.719,
+      "windowserver_cpu": 33.987,
+      "windowserver_rss_mib": 84.547
+    },
+    {
+      "style": "idle",
+      "draws_s": 0.0,
+      "kib_s": 0.0,
+      "emulator_cpu": 0.0,
+      "emulator_rss_mib": 70.969,
+      "windowserver_cpu": 33.246,
+      "windowserver_rss_mib": 84.578
+    }
+  ]
+}

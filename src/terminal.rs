@@ -96,6 +96,25 @@ impl Frame {
         }
     }
 
+    /// Paint one vertical half-pixel, preserving a previously painted opposite half.
+    pub fn half(&mut self, x: i32, sub_y: i32, ink: u8) {
+        if x < 0 || x >= self.w || sub_y < 0 || sub_y >= self.h * 2 {
+            return;
+        }
+        let cell = &mut self.cells[((sub_y / 2) * self.w + x) as usize];
+        let (upper, lower) = match cell.glyph {
+            '█' => (cell.ink, cell.ink),
+            '▀' => (cell.ink, cell.paper),
+            '▄' => (cell.paper, cell.ink),
+            _ => (INK, INK),
+        };
+        *cell = if sub_y % 2 == 0 {
+            half_cell(ink, lower)
+        } else {
+            half_cell(upper, ink)
+        };
+    }
+
     pub fn text(&mut self, x: i32, y: i32, text: &str, width: i32, ink: u8, ascii: bool) {
         let width = width.min(self.w - x).max(0) as usize;
         for (index, glyph) in text
@@ -641,9 +660,7 @@ impl Renderer {
             let mut first = w;
             let mut end = 0;
             for (x, (cell, old)) in next.iter().zip(prev).enumerate() {
-                dirty[x] = cell.glyph != old.glyph
-                    || (cell.ink != old.ink && colors.key(cell.ink) != colors.key(old.ink))
-                    || (cell.paper != old.paper && colors.key(cell.paper) != colors.key(old.paper));
+                dirty[x] = cell != old && visible_cell(*cell, colors) != visible_cell(*old, colors);
                 if dirty[x] {
                     first = first.min(x);
                     end = x + 1;
@@ -668,7 +685,11 @@ impl Renderer {
                 if let Some(col) = cursor
                     && move_cost(x - col) < absolute_cost
                 {
-                    append_ansi(&mut self.bytes, MoveRight((x - col) as u16));
+                    if x == col + 1 {
+                        self.bytes.extend_from_slice(b"\x1b[C");
+                    } else {
+                        append_ansi(&mut self.bytes, MoveRight((x - col) as u16));
+                    }
                 } else {
                     append_ansi(&mut self.bytes, MoveTo(absolute, row));
                 }
@@ -760,13 +781,26 @@ fn color_cost(colors: &Colors, state: (u8, u8), next: (u8, u8)) -> usize {
     fg + bg - usize::from(fg > 0 && bg > 0) * 2
 }
 
-fn rendition(cell: Cell, state: (u8, u8), colors: &Colors) -> (char, (u8, u8)) {
-    let foreground = if cell.ink == INK {
-        state.0
+// Indexed palettes can collapse two distinct half-cell tones to one swatch.
+// Compare the resulting pixels before spending a cursor move or a glyph.
+fn visible_cell(cell: Cell, colors: &Colors) -> Cell {
+    let ink = colors.key(cell.ink);
+    let paper = colors.key(cell.paper);
+    if cell.glyph == '▀' && ink != INK && ink == paper {
+        half_cell(ink, ink)
     } else {
-        colors.key(cell.ink)
-    };
-    let normal = (foreground, colors.key(cell.paper));
+        Cell {
+            glyph: cell.glyph,
+            ink,
+            paper,
+        }
+    }
+}
+
+fn rendition(cell: Cell, state: (u8, u8), colors: &Colors) -> (char, (u8, u8)) {
+    let cell = visible_cell(cell, colors);
+    let foreground = if cell.ink == INK { state.0 } else { cell.ink };
+    let normal = (foreground, cell.paper);
     match cell.glyph {
         '▀' if normal.0 != INK && normal.1 != INK => {
             let swapped = (normal.1, normal.0);
@@ -853,6 +887,19 @@ mod tests {
             &Colors::new(Palette::Amber, ColorMode::Basic, None, None),
         );
         assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
+    }
+
+    #[test]
+    fn half_pixels_compose_in_either_order() {
+        let mut frame = Frame::new(1, 1);
+        for (a, b) in [(0, 1), (1, 0)] {
+            frame.clear();
+            frame.half(0, a, 5 + a as u8);
+            frame.half(0, b, 5 + b as u8);
+            assert_eq!(frame.cells[0], half_cell(5, 6));
+            frame.half(0, 1, 5);
+            assert_eq!(frame.cells[0], half_cell(5, 5));
+        }
     }
 
     #[test]

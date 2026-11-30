@@ -135,6 +135,8 @@ def sample(binary, work, scene, fps, size, audio, args):
     flags = [scene, "--fps", str(fps)]
     if args.theme and scene in SCENES:
         flags += ["--theme", args.theme]
+    if scene == "spectrum" and args.style:
+        flags += ["--style", args.style]
     if not audio:
         flags.append("--no-audio")
     if scene == "cacafire":
@@ -180,7 +182,7 @@ def sample(binary, work, scene, fps, size, audio, args):
                     app.send(b"q")
                     if scene in ("cmatrix", "cacafire"):
                         app.process.send_signal(signal.SIGTERM)
-            if (args.pointer_sweep and scene == "inferno" and quit_at is None
+            if (args.pointer_sweep and scene in SCENES and quit_at is None
                     and first_frame is not None and now >= next_pointer):
                 phase = (now - started) * 1.8
                 x = int(width * (0.50 + 0.35 * math.sin(phase)))
@@ -223,7 +225,7 @@ def sample(binary, work, scene, fps, size, audio, args):
     row.update(scene=scene, requested_fps=fps, columns=width, rows=height, audio=audio,
                measured_seconds=round(wall, 3), pty_bytes=reading_bytes,
                pty_kib_s=round(reading_bytes / wall / 1024, 3), input_bytes=input_bytes,
-               synthetic_pointer_events=pointer_events)
+               synthetic_pointer_events=pointer_events, spectrum_style=args.style if scene == "spectrum" else None)
     if first_frame is not None:
         row["first_frame_ms"] = round(first_frame, 2)
     row.update(differences(start, end, wall))
@@ -282,6 +284,7 @@ def optional_pid(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/null"))
+    parser.add_argument("--style", help="lock Spectrum to the specified style (use legacy aliases for paired runs)")
     parser.add_argument("--before", type=Path, help="also run the same matrix using a baseline build")
     parser.add_argument("--seconds", type=float, default=15)
     parser.add_argument("--warmup", type=float, default=5)
@@ -316,7 +319,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="null-benchmark-") as folder:
         work = Path(folder)
-        (work / "config.toml").write_text("cycle = false\nvariant_cycle = false\n" + ("audio_setup = true\n" if args.audio else ""))
+        (work / "config.toml").write_text("cycle = false\nvariant_cycle = false\nintensity = 80\ntheme = 'mocha-dark'\nspectrum = 'ribbon'\nspectrum_color = 'frequency'\nclock = true\nclock_style = 'large'\nclock_format = 'hour12'\nclock_seconds = true\nshow_fps = true\n" + ("audio_setup = true\n" if args.audio else "") + "[identity]\ndate = true\n")
         baseline = idle(args, grids[0]) if args.visible else {}
         rows = []
         for label, binary in [("before", args.before), ("current", args.binary)]:
