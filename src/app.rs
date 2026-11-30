@@ -4,7 +4,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use chrono::Local;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind},
     terminal,
@@ -74,7 +73,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut dirty = true;
     let mut last = Instant::now();
     let mut next = last;
-    let mut clock = Clock::new(last);
+    let mut info = crate::information::Information::new(last);
     let mut hud = String::with_capacity(96);
     let mut hud_key = None;
     let mut pacing = Pacing::new(config.fps, last);
@@ -110,10 +109,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             dirty = true;
         }
         let playing = !paused && !help;
-        let show_time =
-            config.hud && config.clock || config.identity.visible && config.identity.date;
-        if show_time && now >= clock.due {
-            clock.update(now);
+        if info.update(now, &config) {
             dirty = true;
         }
         if notice.expire(now) {
@@ -169,21 +165,26 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 &config,
                 time,
                 (audio.energy * 0.65 + audio.beat * 0.35).min(1.0),
-                &clock.date,
+                "",
             );
+            info.draw(&mut frame, &config);
             frame.transition(&outgoing, transition);
             transition = (transition + dt / TRANSITION_SECONDS).min(1.0);
-            if config.hud || paused {
+            if config.hud || config.show_fps || paused {
                 let label = config.scene.name();
                 let audio = if paused { "PAUSED" } else { audio_status };
-                let stamp = (config.hud && config.clock).then_some(clock.due);
-                let key = (label, pacing.measured, audio, stamp);
+                let key = (label, pacing.measured, audio, config.hud, config.show_fps);
                 if hud_key != Some(key) {
                     hud_key = Some(key);
                     hud.clear();
-                    let _ = write!(hud, "{label}  /  {} FPS  /  {audio}", pacing.measured);
-                    if stamp.is_some() {
-                        let _ = write!(hud, "  /  {}", clock.time);
+                    if config.hud || paused {
+                        let _ = write!(hud, "{label}  /  {audio}");
+                    }
+                    if config.show_fps {
+                        if !hud.is_empty() {
+                            hud.push_str("  /  ");
+                        }
+                        let _ = write!(hud, "{} FPS", pacing.measured);
                     }
                 }
                 frame.text(
@@ -196,7 +197,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 );
             }
             if !notice.text.is_empty() {
-                let y = frame.h - 1 - i32::from(config.hud || paused);
+                let y = frame.h - 1 - i32::from(config.hud || config.show_fps || paused);
                 frame.text(
                     1,
                     y,
@@ -246,8 +247,8 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             now + Duration::from_secs(30)
         };
         let mut deadline = renderer.deadline(draw);
-        if show_time {
-            deadline = deadline.min(clock.due);
+        if let Some(due) = info.deadline(&config) {
+            deadline = deadline.min(due);
         }
         if !notice.text.is_empty() {
             deadline = deadline.min(notice.until);
@@ -462,31 +463,6 @@ impl From<&Config> for View {
             ascii: config.ascii,
             fps: config.fps,
         }
-    }
-}
-
-struct Clock {
-    due: Instant,
-    time: String,
-    date: String,
-}
-
-impl Clock {
-    fn new(now: Instant) -> Self {
-        Self {
-            due: now,
-            time: String::with_capacity(8),
-            date: String::with_capacity(10),
-        }
-    }
-
-    fn update(&mut self, now: Instant) {
-        let local = Local::now();
-        self.time.clear();
-        self.date.clear();
-        let _ = write!(self.time, "{}", local.format("%H:%M:%S"));
-        let _ = write!(self.date, "{}", local.format("%Y-%m-%d"));
-        self.due = now + Duration::from_secs(1);
     }
 }
 

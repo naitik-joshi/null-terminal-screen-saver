@@ -32,10 +32,16 @@ enum Field {
     Mouse,
     Exit,
     Ascii,
+    ClockStyle,
+    ClockFormat,
+    ClockSeconds,
+    DateStyle,
+    InformationLayout,
+    ShowFps,
     Restore,
 }
 
-const FIELDS: [Field; 22] = [
+const FIELDS: [Field; 28] = [
     Field::Scene,
     Field::Theme,
     Field::Title,
@@ -43,24 +49,59 @@ const FIELDS: [Field; 22] = [
     Field::Secondary,
     Field::Layout,
     Field::Visible,
-    Field::Date,
     Field::Intensity,
-    Field::Fps,
-    Field::Audio,
-    Field::Sensitivity,
-    Field::Spectrum,
     Field::Cycle,
     Field::Interval,
     Field::Shuffle,
-    Field::Hud,
+    Field::Spectrum,
+    Field::Audio,
+    Field::Sensitivity,
     Field::Clock,
+    Field::Date,
+    Field::ClockStyle,
+    Field::ClockFormat,
+    Field::ClockSeconds,
+    Field::DateStyle,
+    Field::InformationLayout,
+    Field::Hud,
+    Field::ShowFps,
+    Field::Fps,
+    Field::Ascii,
     Field::Mouse,
     Field::Exit,
-    Field::Ascii,
     Field::Restore,
 ];
 
 impl Field {
+    fn section(self) -> &'static str {
+        match self {
+            Self::Scene
+            | Self::Intensity
+            | Self::Spectrum
+            | Self::Cycle
+            | Self::Interval
+            | Self::Shuffle => "Animations",
+            Self::Theme
+            | Self::Title
+            | Self::Subtitle
+            | Self::Secondary
+            | Self::Layout
+            | Self::Visible => "Appearance",
+            Self::Audio | Self::Sensitivity => "Audio",
+            Self::Clock
+            | Self::Date
+            | Self::Hud
+            | Self::ShowFps
+            | Self::ClockStyle
+            | Self::ClockFormat
+            | Self::ClockSeconds
+            | Self::DateStyle
+            | Self::InformationLayout => "Information",
+            Self::Fps | Self::Ascii => "Performance",
+            Self::Mouse | Self::Exit | Self::Restore => "Behaviour",
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Scene => "Default scene",
@@ -81,6 +122,12 @@ impl Field {
             Self::Shuffle => "Random startup",
             Self::Hud => "Show HUD",
             Self::Clock => "Show clock",
+            Self::ClockStyle => "Clock size",
+            Self::ClockFormat => "Clock format",
+            Self::ClockSeconds => "Show seconds",
+            Self::DateStyle => "Date format",
+            Self::InformationLayout => "Information placement",
+            Self::ShowFps => "Show FPS",
             Self::Mouse => "Mouse interaction",
             Self::Exit => "Exit on input",
             Self::Ascii => "ASCII / basic colour",
@@ -114,6 +161,14 @@ impl Field {
             Self::Shuffle => config.shuffle = !config.shuffle,
             Self::Hud => config.hud = !config.hud,
             Self::Clock => config.clock = !config.clock,
+            Self::ClockStyle => config.clock_style = step(config.clock_style, direction),
+            Self::ClockFormat => config.clock_format = step(config.clock_format, direction),
+            Self::ClockSeconds => config.clock_seconds = !config.clock_seconds,
+            Self::DateStyle => config.date_style = step(config.date_style, direction),
+            Self::InformationLayout => {
+                config.information_layout = step(config.information_layout, direction)
+            }
+            Self::ShowFps => config.show_fps = !config.show_fps,
             Self::Mouse => config.mouse = !config.mouse,
             Self::Exit => config.exit_on_input = !config.exit_on_input,
             Self::Ascii => config.ascii = !config.ascii,
@@ -162,10 +217,16 @@ impl Field {
             Self::Shuffle => out.push_str(on(config.shuffle)),
             Self::Hud => out.push_str(on(config.hud)),
             Self::Clock => out.push_str(on(config.clock)),
+            Self::ClockStyle => display_choice(config.clock_style, out),
+            Self::ClockFormat => display_choice(config.clock_format, out),
+            Self::ClockSeconds => out.push_str(on(config.clock_seconds)),
+            Self::DateStyle => display_choice(config.date_style, out),
+            Self::InformationLayout => display_choice(config.information_layout, out),
+            Self::ShowFps => out.push_str(on(config.show_fps)),
             Self::Mouse => out.push_str(on(config.mouse)),
             Self::Exit => out.push_str(on(config.exit_on_input)),
             Self::Ascii => out.push_str(on(config.ascii)),
-            Self::Restore => out.push_str("Enter"),
+            Self::Restore => out.push_str("Ctrl+R"),
         }
     }
 }
@@ -195,6 +256,7 @@ pub struct Settings {
     edit: Option<Edit>,
     pub preview: bool,
     reset: bool,
+    confirm_reset: bool,
     pub message: Option<String>,
     scratch: String,
 }
@@ -207,6 +269,7 @@ impl Settings {
             edit: None,
             preview: false,
             reset: false,
+            confirm_reset: false,
             message: None,
             scratch: String::with_capacity(160),
         }
@@ -264,7 +327,13 @@ impl Settings {
             cycle_seconds,
             shuffle,
             hud,
+            show_fps,
             clock,
+            clock_style,
+            clock_format,
+            clock_seconds,
+            date_style,
+            information_layout,
             mouse,
             exit_on_input,
             ascii
@@ -285,6 +354,24 @@ impl Settings {
 
     pub fn key(&mut self, config: &mut Config, key: KeyEvent) -> SettingsAction {
         use KeyCode::*;
+        if self.confirm_reset {
+            match key.code {
+                Char('y' | 'Y')
+                    if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+                {
+                    *config = Config::default();
+                    self.reset = true;
+                    self.confirm_reset = false;
+                    self.message = Some("Defaults loaded. Ctrl+S to save or Esc to cancel".into());
+                }
+                Esc | Char('n' | 'N') => {
+                    self.confirm_reset = false;
+                    self.message = None;
+                }
+                _ => {}
+            }
+            return SettingsAction::Continue;
+        }
         if matches!(key.code, Char('s' | 'S')) && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.edit = None;
             return SettingsAction::Save;
@@ -338,6 +425,12 @@ impl Settings {
             return SettingsAction::Continue;
         }
 
+        if matches!(key.code, Char('r' | 'R')) && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.confirm_reset = true;
+            self.preview = false;
+            self.message = Some("Restore factory settings? Y confirm / N cancel".into());
+            return SettingsAction::Continue;
+        }
         if matches!(key.code, Char('a' | 'A')) && key.modifiers.contains(KeyModifiers::CONTROL) {
             config.audio = true;
             config.audio_setup = true;
@@ -370,12 +463,6 @@ impl Settings {
                             original: text.clone(),
                             cursor: text.len(),
                         });
-                    }
-                } else if matches!(current, Field::Restore) {
-                    if key.code == Enter {
-                        *config = Config::default();
-                        self.reset = true;
-                        self.message = Some("Defaults loaded for preview".into());
                     }
                 } else {
                     current.change(config, 1);
@@ -421,6 +508,16 @@ impl Settings {
         }
 
         frame.text(x, y, "NULL / SETTINGS", width, accent, config.ascii);
+        if width >= 38 {
+            frame.text(
+                x + 20,
+                y,
+                FIELDS[self.cursor].section(),
+                width - 20,
+                dim,
+                config.ascii,
+            );
+        }
         let reserved = if h >= 8 { 6 } else { 3 };
         let rows = (h - reserved).max(1) as usize;
         let end = FIELDS.len();
@@ -477,7 +574,7 @@ impl Settings {
             let hint = if self.editing() {
                 "Enter Accept text  /  Esc Undo text"
             } else {
-                "Arrows Adjust  /  Enter Edit  /  Tab Preview"
+                "Arrows Adjust / Enter Edit / Tab Preview / ^R Defaults"
             };
             frame.text(
                 x,
@@ -524,6 +621,33 @@ mod tests {
         assert!(merged.audio);
         assert_eq!(merged.identity.subtitle, "NEW SUBTITLE");
         assert_eq!(merged.intensity, 65);
+    }
+
+    #[test]
+    fn reset_requires_a_shortcut_and_confirmation_and_can_be_cancelled() {
+        let saved = Config {
+            theme: Palette::Purple,
+            cycle: false,
+            ..Config::default()
+        };
+        let mut pending = saved.clone();
+        let mut panel = Settings::new(&pending);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        panel.key(&mut pending, key(KeyCode::End));
+        panel.key(&mut pending, key(KeyCode::Enter));
+        assert_eq!(pending, saved);
+        panel.key(&mut pending, ctrl('r'));
+        panel.key(&mut pending, key(KeyCode::Enter));
+        assert_eq!(pending, saved);
+        panel.key(&mut pending, key(KeyCode::Char('y')));
+        assert_eq!(pending, Config::default());
+        assert!(matches!(
+            panel.key(&mut pending, ctrl('s')),
+            SettingsAction::Save
+        ));
+        assert_eq!(panel.merged(&pending, &saved), Config::default());
+        assert_eq!(panel.cancel(), saved);
     }
 
     #[test]

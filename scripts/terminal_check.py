@@ -133,6 +133,26 @@ def check_settings(binary, env, path):
         app.quit_with()
     assert tomllib.loads(path.read_text()) == config
 
+    with Session(binary, ["--settings", "--no-audio"], env) as app:
+        app.until(b"NULL / SETTINGS")
+        app.send(b"\x12\r")
+        app.until(b"Y confirm")
+        app.send(b"y")
+        app.until(b"Defaults loaded")
+        app.send(b"\x1b")
+        app.until(b"Settings cancelled")
+        app.quit_with()
+    assert tomllib.loads(path.read_text()) == config
+
+    with Session(binary, ["--settings", "--no-audio"], env) as app:
+        app.until(b"NULL / SETTINGS")
+        app.send(b"\x12y\x13")
+        app.until(b"Settings saved")
+        app.quit_with()
+    restored = tomllib.loads(path.read_text())
+    assert restored["cycle"] and restored["cycle_seconds"] == 30
+    assert restored["identity"]["text"] == "NULL"
+
     invalid = b"broken = [\xff"
     path.write_bytes(invalid)
     with Session(binary, ["--settings", "--no-audio"], env) as app:

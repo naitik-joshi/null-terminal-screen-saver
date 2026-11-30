@@ -44,6 +44,13 @@ choices!(Layout {
     BottomLeft,
     BottomRight
 });
+choices!(ClockStyle { Compact, Large });
+choices!(ClockFormat { Hour24, Hour12 });
+choices!(DateStyle {
+    Weekday,
+    DayMonthYear,
+    MonthDayYear
+});
 choices!(AudioInput {
     Auto,
     Pipewire,
@@ -93,7 +100,7 @@ impl Default for Identity {
     fn default() -> Self {
         Self {
             text: "NULL".into(),
-            subtitle: "AMBIENT SIGNAL".into(),
+            subtitle: String::new(),
             secondary: String::new(),
             layout: Layout::Auto,
             visible: true,
@@ -118,7 +125,13 @@ pub struct Config {
     pub cycle_seconds: u16,
     pub shuffle: bool,
     pub hud: bool,
+    pub show_fps: bool,
     pub clock: bool,
+    pub clock_style: ClockStyle,
+    pub clock_format: ClockFormat,
+    pub clock_seconds: bool,
+    pub date_style: DateStyle,
+    pub information_layout: Layout,
     pub mouse: bool,
     pub exit_on_input: bool,
     pub ascii: bool,
@@ -138,12 +151,18 @@ impl Default for Config {
             audio_input: AudioInput::Auto,
             loopback_device: String::new(),
             intensity: 55,
-            cycle: false,
-            cycle_seconds: 45,
+            cycle: true,
+            cycle_seconds: 30,
             shuffle: false,
             hud: false,
-            clock: true,
-            mouse: false,
+            show_fps: false,
+            clock: false,
+            clock_style: ClockStyle::Compact,
+            clock_format: ClockFormat::Hour24,
+            clock_seconds: false,
+            date_style: DateStyle::Weekday,
+            information_layout: Layout::Auto,
+            mouse: true,
             exit_on_input: false,
             ascii: false,
             spectrum: SpectrumStyle::Mirror,
