@@ -46,7 +46,7 @@ impl Rain {
         for x in 0..w {
             let position = x as f32 / w as f32;
             let curtain = ((position * 19.0).sin() * 0.5 + 0.5).powi(2);
-            if self.rng.unit() > 0.37 + curtain * 0.34 {
+            if self.rng.unit() > 0.59 + curtain * 0.31 {
                 continue;
             }
             let layer = if self.rng.unit() < 0.42 {
@@ -58,7 +58,7 @@ impl Rain {
             };
             let speed = 2.9 + layer as f32 * 3.7 + self.rng.unit() * (2.2 + layer as f32 * 2.5);
             let length =
-                ((h as f32 * (0.21 + self.rng.unit() * 0.30 + layer as f32 * 0.05)) as i32).max(4);
+                ((h as f32 * (0.26 + self.rng.unit() * 0.29 + layer as f32 * 0.09)) as i32).max(4);
             self.streams.push(Stream {
                 x,
                 y: self.rng.unit() * (h + length) as f32 - length as f32,
@@ -68,6 +68,20 @@ impl Rain {
                 key: self.rng.next(),
             });
         }
+        // A slow, staggered back curtain fills the long quiet stretches. Its
+        // dim, stationary glyphs survive many draws between head movements.
+        for x in (1..w).step_by(4) {
+            let length = (h / 3 + (self.rng.unit() * h as f32 * 0.24) as i32).max(4);
+            self.streams.push(Stream {
+                x: (x + (self.rng.next() % 3) as i32).min(w - 1),
+                y: self.rng.unit() * (h + length) as f32,
+                speed: 1.6 + self.rng.unit() * 1.7,
+                length,
+                layer: 0,
+                key: self.rng.next(),
+            });
+        }
+        self.streams.sort_by_key(|s| s.layer);
     }
 
     pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
@@ -90,7 +104,7 @@ impl Rain {
         }
         if let Some(ripple) = &mut self.ripple {
             ripple.age += ctx.dt;
-            if ripple.age > 0.72 {
+            if ripple.age > 1.25 {
                 self.ripple = None;
             }
         }
@@ -100,7 +114,7 @@ impl Rain {
         for stream in &mut self.streams {
             stream.y += ctx.dt * stream.speed * speed;
             if stream.y as i32 - stream.length > f.h {
-                stream.y = -self.rng.unit() * (f.h as f32 * 0.73 + 3.0);
+                stream.y = -self.rng.unit() * (f.h as f32 * 0.41 + 3.0);
                 stream.key = self.rng.next();
             }
             let head = stream.y.floor() as i32;
@@ -111,7 +125,7 @@ impl Rain {
             let pulse = front * (mids * 0.62 + self.surge * 0.66);
             let extra = (front * mids * (f.h / 5) as f32) as i32;
             let length = stream.length + extra;
-            let local = self.ripple.filter(|point| (point.x - stream.x).abs() <= 21);
+            let local = self.ripple.filter(|point| (point.x - stream.x).abs() <= 34);
             for y in (head - length + 1).max(0)..=head.min(f.h - 1) {
                 let age = head - y;
                 let tail = age as f32 / length as f32;
@@ -125,10 +139,15 @@ impl Rain {
                 let mut gleam = 0.0;
                 if let Some(point) = local {
                     let x = (stream.x - point.x).abs() as f32 * 0.6;
-                    let dist = x + (y - point.y).abs() as f32;
-                    let wave = (1.0 - (dist - point.age * 23.0).abs() * 0.40).max(0.0);
-                    gleam = wave * (1.0 - point.age / 0.72);
-                    shift = (gleam * 3.6).round() as i32 * if stream.x < point.x { -1 } else { 1 };
+                    let dy = (y - point.y) as f32;
+                    let dist = (x * x + dy * dy).sqrt();
+                    let decay = 1.0 - point.age / 1.25;
+                    let wave = (1.0 - (dist - point.age * 17.0).abs() * 0.32).max(0.0);
+                    let pocket = (1.0 - dist / 10.0).max(0.0);
+                    gleam = (wave * 0.78 + pocket * 0.66).min(1.0) * decay;
+                    let bend =
+                        (pocket * 8.5 + wave * 3.2) * decay * (0.64 + stream.layer as f32 * 0.28);
+                    shift = bend.round() as i32 * if stream.x < point.x { -1 } else { 1 };
                 }
                 let leading = age == 0;
                 let change = treble > 0.23 && pulse > 0.25 && grain % 11 == shimmer % 11;
@@ -150,7 +169,9 @@ impl Rain {
                     let falloff = (1.0 - tail).powi(2);
                     (0.07 + falloff * 0.60) * (0.64 + stream.layer as f32 * 0.19)
                 };
-                let accent = if leading && (stream.layer == 2 || pulse > 0.38) {
+                let accent = if gleam > 0.53
+                    || leading && (stream.layer == 2 || pulse > 0.38 || treble > 0.55)
+                {
                     4
                 } else if pulse > 0.48 && tail < 0.52 {
                     2
@@ -161,7 +182,7 @@ impl Rain {
                     stream.x + shift,
                     y,
                     glyph,
-                    shade(accent, level + pulse * (0.61 - tail * 0.28) + gleam * 0.34),
+                    shade(accent, level + pulse * (0.61 - tail * 0.28) + gleam * 0.60),
                 );
             }
         }
