@@ -124,7 +124,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         let ready = renderer.ready(&screen, now)?;
         if resizing.is_none() && (dirty || (playing && now >= next)) {
             let scheduled = playing && now >= next;
-            let coalesced = queued && !ready;
+            let coalesced = queued;
             let dt = if playing {
                 now.saturating_duration_since(last).as_secs_f32().min(0.2)
             } else {
@@ -232,13 +232,19 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             dirty = false;
         }
         if queued && ready && resizing.is_none() {
-            let bytes = renderer.draw(&mut screen, &frame, &colors, now)?;
+            let (bytes, sliced) = renderer.draw(
+                &mut screen,
+                &frame,
+                &colors,
+                now,
+                playing && settings.is_none(),
+            )?;
             if bytes == 0
                 && let Some(report) = &mut report
             {
                 report.unchanged();
             }
-            queued = false;
+            queued = sliced;
         }
 
         let draw = if dirty {

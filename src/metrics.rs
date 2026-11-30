@@ -87,6 +87,7 @@ impl FrameReport {
             * BIN_US as f64
             / 1_000.0;
         let writes = transport.completed - initial.completed;
+        let slices = transport.slices - initial.slices;
         let bytes = transport.bytes - initial.bytes;
         let stalls = transport.stalls - initial.stalls;
         let fps = if seconds > 0.0 {
@@ -103,7 +104,7 @@ impl FrameReport {
         fs::write(
             self.path,
             format!(
-                "{{\"frames\":{},\"skipped\":{},\"coalesced\":{},\"writes\":{writes},\"bytes\":{bytes},\"stalls\":{stalls},\"fps\":{fps:.3},\"completed_fps\":{completed_fps:.3},\"p95_ms\":{p95:.2},\"mean_work_ms\":{work_ms:.4}}}\n",
+                "{{\"frames\":{},\"skipped\":{},\"coalesced\":{},\"writes\":{writes},\"slices\":{slices},\"bytes\":{bytes},\"stalls\":{stalls},\"fps\":{fps:.3},\"completed_fps\":{completed_fps:.3},\"p95_ms\":{p95:.2},\"mean_work_ms\":{work_ms:.4}}}\n",
                 self.frames, self.skipped, self.coalesced
             ),
         )
