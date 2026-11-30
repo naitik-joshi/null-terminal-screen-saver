@@ -23,7 +23,7 @@ BACKDROP = re.compile(rb"\x1b\[48;2;(\d+);(\d+);(\d+)m")
 
 
 def screen_from(binary, scene, dimensions, seconds, palette=None, recording=None,
-                style=None, fixture=False):
+                style=None, fixture=False, clock_style=None):
     width, height = dimensions
     screen = pyte.Screen(width, height)
     stream = pyte.ByteStream(screen)
@@ -34,6 +34,8 @@ def screen_from(binary, scene, dimensions, seconds, palette=None, recording=None
     flags = [scene, "--audio-setup" if fixture else "--no-audio"]
     if style:
         flags += ["--style", style, "--spectrum-color", "frequency"]
+    if clock_style:
+        flags += ["--clock-style", clock_style]
     if palette:
         flags += ["--theme", palette]
     with tempfile.TemporaryDirectory(prefix="null-capture-") as directory:
@@ -134,6 +136,7 @@ def main():
     p.add_argument("--cast", type=Path)
     p.add_argument("--sheet", action="store_true")
     p.add_argument("--style", choices=STYLES)
+    p.add_argument("--clock-style", choices=("compact", "large", "flip", "analog", "retro-digital", "outline"))
     p.add_argument("--spectrum-styles", action="store_true",
                    help="capture all Spectrum styles with clearly synthetic frequency input")
     p.add_argument("--fixture-bands", action="store_true",
@@ -147,7 +150,8 @@ def main():
         tiles = [as_image(screen_from(args.binary, label if args.sheet else "spectrum",
                  args.grid, args.seconds, args.palette,
                  style=None if args.sheet else label,
-                 fixture=args.spectrum_styles or args.fixture_bands), args.font, 10)
+                 fixture=args.spectrum_styles or args.fixture_bands,
+                 clock_style=args.clock_style), args.font, 10)
                  for label in headings]
         w, h = tiles[0].size
         gutter = 8
@@ -162,7 +166,8 @@ def main():
             draw.text((x + 12, y + 4), scene.capitalize(), font=font, fill="#c8dad6")
             image.paste(tile, (x, y + label_h))
     else:
-        image = as_image(screen_from(args.binary, args.scene, args.grid, args.seconds, args.palette, args.cast, args.style, args.fixture_bands), args.font, 13)
+        image = as_image(screen_from(args.binary, args.scene, args.grid, args.seconds, args.palette,
+                                     args.cast, args.style, args.fixture_bands, args.clock_style), args.font, 13)
     image.save(args.output, optimize=True)
 
 

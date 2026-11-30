@@ -106,7 +106,14 @@ choices!(Layout {
     BottomLeft,
     BottomRight
 });
-choices!(ClockStyle { Compact, Large });
+choices!(ClockStyle {
+    Compact,
+    Large,
+    Flip,
+    Analog,
+    RetroDigital,
+    Outline
+});
 choices!(WeatherUnit {
     Celsius,
     Fahrenheit
@@ -431,6 +438,9 @@ pub struct Cli {
     /// Open the settings panel at startup.
     #[arg(long, global = true)]
     pub settings: bool,
+    /// Show a clock using the chosen face for this session.
+    #[arg(long, global = true, value_enum)]
+    clock_style: Option<ClockStyle>,
     /// Force ASCII glyphs and basic terminal colours.
     #[arg(long, global = true)]
     ascii: bool,
@@ -500,6 +510,10 @@ impl Cli {
         if self.audio_setup {
             config.audio = true;
             config.audio_setup = true;
+        }
+        if let Some(style) = self.clock_style {
+            config.clock = true;
+            config.clock_style = style;
         }
         config.ascii |= self.ascii;
         if self.eco {

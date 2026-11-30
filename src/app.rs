@@ -179,7 +179,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             };
             scenes.draw(&mut frame, &context);
             typography.draw(&mut frame, config.scene, &config, time, audio);
-            info.draw(&mut frame, &config);
+            info.draw(&mut frame, &config, now);
             frame.transition(&outgoing, transition);
             transition = (transition + dt / TRANSITION_SECONDS).min(1.0);
             let elapsed = now.saturating_duration_since(draw_sample.0);

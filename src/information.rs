@@ -1,4 +1,5 @@
 mod battery;
+mod clock;
 mod weather;
 
 use std::{
@@ -28,6 +29,9 @@ pub struct Information {
     due: Instant,
     format: Option<Format>,
     time: String,
+    previous_time: String,
+    hands: [(f32, f32); 3],
+    flip: Option<(Instant, Instant)>,
     date: String,
     weather: weather::Weather,
     battery: battery::Battery,
@@ -41,6 +45,9 @@ impl Information {
             due: now,
             format: None,
             time: String::with_capacity(12),
+            previous_time: String::with_capacity(12),
+            hands: [(0.0, -1.0); 3],
+            flip: None,
             date: String::with_capacity(30),
             weather: weather::Weather::new(now, config),
             weather_line: String::with_capacity(36),
@@ -53,6 +60,7 @@ impl Information {
         [
             (config.clock || config.identity.date).then_some(self.due),
             self.weather.deadline(),
+            self.flip.map(|(_, next)| next),
             self.battery.deadline(Instant::now(), config.battery),
         ]
         .into_iter()
@@ -68,6 +76,17 @@ impl Information {
             self.units = Some(units);
             self.weather.text(units.0, units.1, &mut self.weather_line);
             changed = true;
+        }
+        if config.clock_style == ClockStyle::Flip && config.clock {
+            if let Some((started, next)) = self.flip
+                && now >= next
+            {
+                changed = true;
+                self.flip = (now.duration_since(started) < clock::FLIP_TIME)
+                    .then_some((started, now + Duration::from_millis(17)));
+            }
+        } else {
+            self.flip = None;
         }
         let format = Format {
             clock: config.clock,
@@ -87,7 +106,21 @@ impl Information {
         }
         self.format = Some(format);
         let local = Local::now();
+        self.previous_time.clone_from(&self.time);
         format_local(local, format, &mut self.time, &mut self.date);
+        if format.clock {
+            self.hands = clock::hands(
+                local.hour(),
+                local.minute(),
+                if format.seconds { local.second() } else { 0 },
+            );
+            if config.clock_style == ClockStyle::Flip
+                && !self.previous_time.is_empty()
+                && self.time != self.previous_time
+            {
+                self.flip = Some((now, now + Duration::from_millis(17)));
+            }
+        }
         let millis = u64::from(local.timestamp_subsec_millis());
         let wait = if format.clock && format.seconds {
             1_000 - millis
@@ -98,13 +131,10 @@ impl Information {
         true
     }
 
-    pub fn draw(&self, frame: &mut Frame, config: &Config) {
+    pub fn draw(&self, frame: &mut Frame, config: &Config, now: Instant) {
         let has_clock = !self.time.is_empty();
-        let large = has_clock
-            && config.clock_style == ClockStyle::Large
-            && frame.w > (self.time.len() as i32 * 4 + 6)
-            && frame.h > 12;
-        let height = if large { 5 } else { i32::from(has_clock) };
+        let (style, size) = clock::fit(config.clock_style, &self.time, frame.w, frame.h);
+        let height = if has_clock { size.1 } else { 0 };
         let meta = [
             self.date.as_str(),
             self.weather_line.as_str(),
@@ -143,57 +173,32 @@ impl Information {
             .max(0)
         };
         let mut row = top;
-        let ink = shade(4, 0.92);
         if has_clock {
-            if large {
-                let (digits, suffix) = self.time.split_once(' ').unwrap_or((&self.time, ""));
-                let w = digits.len() as i32 * 4 - 1 + i32::from(!suffix.is_empty()) * 3;
-                let x = align(w);
-                frame.erase(x, row, w, 5);
-                for (i, ch) in digits.bytes().enumerate() {
-                    let glyph = if config.ascii { '#' } else { '█' };
-                    const DIGITS: [u16; 11] = [
-                        0b111_101_101_101_111,
-                        0b010_110_010_010_111,
-                        0b111_001_111_100_111,
-                        0b111_001_111_001_111,
-                        0b101_101_111_001_001,
-                        0b111_100_111_001_111,
-                        0b111_100_111_101_111,
-                        0b111_001_001_010_010,
-                        0b111_101_111_101_111,
-                        0b111_101_111_001_111,
-                        0b000_010_000_010_000,
-                    ];
-                    let bits = DIGITS[if ch == b':' {
-                        10
-                    } else {
-                        usize::from(ch - b'0')
-                    }];
-                    for y in 0..5 {
-                        for col in 0..3 {
-                            if bits & (1 << (14 - y * 3 - col)) != 0 {
-                                frame.put(x + i as i32 * 4 + col, row + y, glyph, ink);
-                            }
-                        }
-                    }
-                }
+            let x = align(size.0);
+            frame.erase(x, row, size.0, size.1);
+            if style == ClockStyle::Analog {
+                clock::analog(frame, (x, row), (size.0, size.1 - 1), &self.hands, config);
                 frame.text(
-                    x + digits.len() as i32 * 4,
-                    row + 4,
-                    suffix,
-                    2,
-                    ink,
+                    x + (size.0 - self.time.len() as i32).max(0) / 2,
+                    row + size.1 - 1,
+                    &self.time,
+                    size.0,
+                    shade(4, 0.68),
                     config.ascii,
                 );
-                row += 5;
+            } else if style == ClockStyle::Compact {
+                frame.text(x, row, &self.time, size.0, shade(4, 0.92), config.ascii);
             } else {
-                let w = (self.time.len() as i32).min(frame.w);
-                let x = align(w);
-                frame.erase(x, row, w, 1);
-                frame.text(x, row, &self.time, w, ink, config.ascii);
-                row += 1;
+                let flip = self.flip.map(|(from, _)| {
+                    (
+                        self.previous_time.as_str(),
+                        now.saturating_duration_since(from).as_secs_f32()
+                            / clock::FLIP_TIME.as_secs_f32(),
+                    )
+                });
+                clock::digital(frame, (x, row), &self.time, style, config.ascii, flip);
             }
+            row += size.1;
         }
         for text in meta.into_iter().filter(|text| !text.is_empty()) {
             let w = (text.chars().count() as i32).min(frame.w);

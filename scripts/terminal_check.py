@@ -115,6 +115,22 @@ def check_fullscreen_backpressure(binary, env):
         app.quit_with()
 
 
+def check_variants(binary, env, path):
+    path.write_text("variant_cycle = false\n")
+    with Session(binary, ["spectrum", "--no-audio"], env) as app:
+        app.until(ENTER)
+        app.send(b"V")
+        app.until(b"Waterfall")
+        app.send(b"v")
+        app.until(b"Mirror")
+        app.quit_with()
+    with Session(binary, ["dimension", "--no-audio", "--object", "cube"], env) as app:
+        app.until(ENTER)
+        app.send(b"V")
+        app.until(b"Sphere")
+        app.quit_with()
+
+
 def check_settings(binary, env, path):
     with Session(binary, ["rain", "--settings", "--theme", "purple", "--no-audio"], env) as app:
         app.until(b"NULL / SETTINGS")
@@ -260,6 +276,7 @@ def main():
         env.pop("NO_COLOR", None)
         check_scenes(binary, env)
         check_fullscreen_backpressure(binary, env)
+        check_variants(binary, env, config)
         check_settings(binary, env, config)
         check_audio(binary, env, work, config)
         check_weather(binary, env, work, config)
