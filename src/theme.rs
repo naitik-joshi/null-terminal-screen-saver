@@ -36,13 +36,6 @@ impl ColorMode {
             Self::Basic
         }
     }
-    pub fn at_size(self, w: u16, h: u16) -> Self {
-        if self == Self::TrueColor && u32::from(w) * u32::from(h) >= 8_000 {
-            Self::Indexed
-        } else {
-            self
-        }
-    }
 }
 
 type Rgb = (u8, u8, u8);

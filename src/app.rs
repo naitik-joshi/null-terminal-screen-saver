@@ -12,7 +12,7 @@ use crossterm::{
 
 use crate::{
     audio::Audio,
-    config::{Cli, Config, FrameRate, Mode, Store, step},
+    config::{Cli, Config, FrameRate, Mode, Palette, Store, step},
     identity::Typography,
     metrics::FrameReport,
     scene::{Rng, SceneFrame, Scenes},
@@ -52,8 +52,9 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut frame = Frame::new(w, h);
     let mut outgoing = Frame::new(w, h);
     let mut renderer = Renderer::new(w, h);
-    let mut color_mode = ColorMode::detect(config.ascii).at_size(w, h);
-    let mut colors = Colors::new(config.theme, color_mode);
+    let mut color_mode = ColorMode::detect(config.ascii);
+    let mut palette = scene_palette(&config);
+    let mut colors = Colors::new(palette, color_mode);
     let mut scenes = Scenes::new(seed);
     let mut typography = Typography::default();
     let mut capture = Audio::default();
@@ -80,6 +81,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut notice = Notice::new(last, store.warning.as_deref());
     let mut report = FrameReport::from_env();
     let mut resizing = None;
+    let mut queued = false;
 
     loop {
         #[cfg(unix)]
@@ -96,10 +98,12 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 frame.resize(w, h);
                 outgoing.resize(w, h);
                 renderer.resize(w, h);
-                let mode = ColorMode::detect(config.ascii).at_size(w, h);
+                queued = false;
+                let mode = ColorMode::detect(config.ascii);
                 if mode != color_mode {
                     color_mode = mode;
-                    colors = Colors::new(config.theme, color_mode);
+                    palette = scene_palette(&config);
+                    colors = Colors::new(palette, color_mode);
                 }
             }
             transition = 1.0;
@@ -115,12 +119,12 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         if notice.expire(now) {
             dirty = true;
         }
-        if resizing.is_none()
-            && renderer.ready(&screen, now)?
-            && (dirty || (playing && now >= next))
-        {
+        // Compose against wall time. While VT bytes drain, keep only the latest
+        // composed state. The in-flight sequence remains intact across resize.
+        let ready = renderer.ready(&screen, now)?;
+        if resizing.is_none() && (dirty || (playing && now >= next)) {
             let scheduled = playing && now >= next;
-            let period = pacing.period();
+            let coalesced = queued && !ready;
             let dt = if playing {
                 now.saturating_duration_since(last).as_secs_f32().min(0.2)
             } else {
@@ -143,8 +147,15 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                     }
                 }
             }
+            let selected = scene_palette(&config);
+            if selected != palette {
+                palette = selected;
+                colors = Colors::new(palette, color_mode);
+                renderer.invalidate();
+            }
             frame.clear();
             let (audio, audio_status) = capture.sample(dt, config.sensitivity);
+            let cadence = scenes.cadence(config.scene, audio.presence > 0.25);
             let context = SceneFrame {
                 dt,
                 time,
@@ -202,20 +213,32 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             if let Some(panel) = &mut settings {
                 panel.draw(&mut frame, &config);
             }
-            let bytes = renderer.draw(&mut screen, &frame, &colors, now)?;
+            queued = true;
             if scheduled {
                 let work = now.elapsed();
                 if let Some(report) = &mut report {
-                    report.record(now, work, bytes);
+                    report.generated(now, work, coalesced, renderer.stats);
                 }
-                let adapted = pacing.frame(now, work);
+                let adapted = pacing.observe(now, work, cadence, coalesced);
+                let period = pacing
+                    .period()
+                    .max(Duration::from_nanos(1_000_000_000 / u64::from(cadence)));
                 next = if adapted || now.saturating_duration_since(next) > period {
-                    now + pacing.period()
+                    now + period
                 } else {
                     next + period
                 };
             }
             dirty = false;
+        }
+        if queued && ready && resizing.is_none() {
+            let bytes = renderer.draw(&mut screen, &frame, &colors, now)?;
+            if bytes == 0
+                && let Some(report) = &mut report
+            {
+                report.unchanged();
+            }
+            queued = false;
         }
 
         let draw = if dirty {
@@ -225,7 +248,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         } else {
             now + Duration::from_secs(30)
         };
-        let mut deadline = renderer.deadline(draw, now);
+        let mut deadline = renderer.deadline(draw);
         if show_time {
             deadline = deadline.min(clock.due);
         }
@@ -233,7 +256,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             deadline = deadline.min(notice.until);
         }
         if let Some((_, _, due)) = resizing {
-            deadline = due;
+            deadline = renderer.deadline(due);
         }
         let wait = deadline.saturating_duration_since(Instant::now());
         #[cfg(unix)]
@@ -357,8 +380,9 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                     }
                 }
                 if old.theme != config.theme || old.ascii != config.ascii {
-                    color_mode = ColorMode::detect(config.ascii).at_size(w, h);
-                    colors = Colors::new(config.theme, color_mode);
+                    color_mode = ColorMode::detect(config.ascii);
+                    palette = scene_palette(&config);
+                    colors = Colors::new(palette, color_mode);
                     renderer.invalidate();
                     transition = 1.0;
                 }
@@ -399,7 +423,6 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 }
             }
             Event::Resize(width, height) if (width, height) != (w, h) || resizing.is_some() => {
-                renderer.cancel_pending();
                 resizing = Some((width, height, Instant::now() + Duration::from_millis(45)));
                 mouse = None;
             }
@@ -409,9 +432,17 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     drop(screen);
     drop(capture);
     if let Some(report) = report {
-        report.write()?;
+        report.write(renderer.stats)?;
     }
     Ok(())
+}
+
+fn scene_palette(config: &Config) -> Palette {
+    if config.scene == Mode::Inferno && config.theme == Palette::Acid {
+        Palette::Amber
+    } else {
+        config.theme
+    }
 }
 
 struct View {
@@ -529,9 +560,14 @@ impl Pacing {
         self.work = Duration::ZERO;
     }
 
+    #[cfg(test)]
     fn frame(&mut self, now: Instant, work: Duration) -> bool {
+        self.observe(now, work, 60, false)
+    }
+
+    fn observe(&mut self, now: Instant, work: Duration, ceiling: u32, congested: bool) -> bool {
         self.frames += 1;
-        self.slow += u32::from(work > self.period().mul_f32(0.89));
+        self.slow += u32::from(congested || work > self.period().mul_f32(0.89));
         self.work += work;
         let window = now.saturating_duration_since(self.since);
         if window < Duration::from_secs(1) {
@@ -540,8 +576,10 @@ impl Pacing {
         self.measured = (self.frames as f32 / window.as_secs_f32()).round() as u32;
         let before = self.target;
         if self.mode == FrameRate::Adaptive {
-            let crowded = self.measured * 100 < self.target * 82 || self.slow * 5 >= self.frames;
-            let spare = self.measured * 100 >= self.target * 94
+            let expected = self.target.min(ceiling);
+            let crowded = self.measured * 100 < expected * 82 || self.slow * 5 >= self.frames;
+            let spare = self.target < ceiling
+                && self.measured * 100 >= expected * 94
                 && self.work.as_secs_f32() / (self.frames as f32)
                     < self.period().as_secs_f32() * 0.25;
             self.pressure = if crowded { self.pressure + 1 } else { 0 };

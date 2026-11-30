@@ -5,7 +5,7 @@ use std::{
 
 use crossterm::{
     Command,
-    cursor::{Hide, MoveTo, Show},
+    cursor::{Hide, MoveRight, MoveTo, Show},
     event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
     style::ResetColor,
     terminal::{
@@ -406,8 +406,8 @@ pub fn sync_supported() -> bool {
             || term == "xterm-kitty")
 }
 
-const MAX_COLUMNS: usize = 240;
-const MAX_ROWS: u16 = 90;
+const MAX_COLUMNS: usize = 400;
+const MAX_ROWS: u16 = 144;
 const OUTPUT_CHUNK: usize = 8 * 1024;
 const OUTPUT_BURST: f64 = 24.0 * 1024.0;
 const RETRY: Duration = Duration::from_millis(8);
@@ -419,6 +419,13 @@ pub fn viewport_origin(w: u16, h: u16) -> (u16, u16) {
     )
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Transport {
+    pub bytes: u64,
+    pub completed: u64,
+    pub stalls: u64,
+}
+
 pub struct Renderer {
     previous: Frame,
     bytes: Vec<u8>,
@@ -426,11 +433,14 @@ pub struct Renderer {
     sync: bool,
     last_ink: u8,
     offset: usize,
-    recover: bool,
     origin: (u16, u16),
-    bytes_per_second: u64,
+    ceiling: u64,
+    rate: u64,
     credit: f64,
     credit_at: Instant,
+    write_due: Instant,
+    blocked: u8,
+    pub stats: Transport,
 }
 
 impl Renderer {
@@ -442,33 +452,26 @@ impl Renderer {
             sync: sync_supported(),
             last_ink: INK,
             offset: 0,
-            recover: false,
             origin: viewport_origin(w, h),
-            bytes_per_second: output_budget(w, h),
+            ceiling: output_budget(w, h),
+            rate: output_budget(w, h),
             credit: OUTPUT_BURST,
             credit_at: Instant::now(),
-        }
-    }
-
-    pub fn cancel_pending(&mut self) {
-        if self.offset < self.bytes.len() {
-            self.recover |= self.offset > 0;
-            self.bytes.clear();
-            self.offset = 0;
-            self.invalid = true;
+            write_due: Instant::now(),
+            blocked: 0,
+            stats: Transport::default(),
         }
     }
 
     pub fn resize(&mut self, w: u16, h: u16) {
-        self.cancel_pending();
         self.previous.resize(w, h);
         self.origin = viewport_origin(w, h);
-        self.bytes_per_second = output_budget(w, h);
+        self.ceiling = output_budget(w, h);
+        self.rate = self.rate.min(self.ceiling);
         self.invalid = true;
     }
 
     pub fn invalidate(&mut self) {
-        self.cancel_pending();
         self.invalid = true;
     }
 
@@ -477,10 +480,9 @@ impl Renderer {
         Ok(self.offset == self.bytes.len())
     }
 
-    pub fn deadline(&self, draw: Instant, now: Instant) -> Instant {
+    pub fn deadline(&self, draw: Instant) -> Instant {
         if self.offset < self.bytes.len() {
-            let retry = now + RETRY;
-            if draw <= now { retry } else { draw.min(retry) }
+            draw.min(self.write_due)
         } else {
             draw
         }
@@ -488,20 +490,23 @@ impl Renderer {
 
     fn pump(&mut self, terminal: &Terminal, now: Instant) -> io::Result<()> {
         let remaining = self.bytes.len() - self.offset;
-        if remaining == 0 {
+        if remaining == 0 || now < self.write_due {
             return Ok(());
         }
         let refill = now.saturating_duration_since(self.credit_at).as_secs_f64();
-        self.credit = (self.credit + refill * self.bytes_per_second as f64).min(OUTPUT_BURST);
+        self.credit = (self.credit + refill * self.rate as f64).min(OUTPUT_BURST);
         self.credit_at = now;
         let count = (self.credit as usize).min(remaining).min(OUTPUT_CHUNK);
-        if count < remaining.min(1024) {
+        let useful = remaining.min(768);
+        if count < useful {
+            self.write_due = now
+                + Duration::from_secs_f64((useful as f64 - self.credit) / self.rate as f64)
+                    .max(Duration::from_millis(2));
             return Ok(());
         }
         let end = self.offset + count;
         #[cfg(windows)]
         let end = {
-            // Windows console writes accept whole UTF-8 characters.
             let mut end = end;
             while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
                 end -= 1;
@@ -511,6 +516,22 @@ impl Renderer {
         let written = terminal.output.write(&self.bytes[self.offset..end])?;
         self.offset += written;
         self.credit -= written as f64;
+        self.stats.bytes += written as u64;
+        if written == 0 {
+            self.stats.stalls += 1;
+            self.blocked = self.blocked.saturating_add(1);
+            if self.blocked >= 3 {
+                self.rate = (self.rate * 3 / 4).max(self.ceiling / 4);
+            }
+            self.write_due = now + RETRY * u32::from(self.blocked.clamp(1, 3));
+        } else {
+            self.blocked = 0;
+            self.rate = (self.rate + written as u64 / 8).min(self.ceiling);
+            if self.offset == self.bytes.len() {
+                self.stats.completed += 1;
+            }
+            self.write_due = now + Duration::from_millis(2);
+        }
         Ok(())
     }
 
@@ -521,18 +542,12 @@ impl Renderer {
         colors: &Colors,
         now: Instant,
     ) -> io::Result<usize> {
+        debug_assert_eq!(self.offset, self.bytes.len());
         self.bytes.clear();
-        if self.recover {
-            self.bytes.push(0x18);
-            if self.sync {
-                append_ansi(&mut self.bytes, EndSynchronizedUpdate);
-            }
-            terminal.sent_mouse = None;
-            self.recover = false;
-        }
         terminal.encode_mouse(&mut self.bytes);
         self.encode(frame, colors);
         self.offset = 0;
+        self.write_due = now;
         let bytes = self.bytes.len();
         self.pump(terminal, now)?;
         Ok(bytes)
@@ -577,40 +592,39 @@ impl Renderer {
             if changed == 0 {
                 continue;
             }
-            let bulk = changed * 4 >= (end - first) * 3;
             let mut x = first;
+            let mut cursor = None;
+            let row = self.origin.1 + y as u16;
             while x < end {
-                append_ansi(
-                    &mut self.bytes,
-                    MoveTo(self.origin.0 + x as u16, self.origin.1 + y as u16),
-                );
-                loop {
-                    let cell = next[x];
-                    if cell.ink != INK {
-                        let color = colors.key(cell.ink);
-                        if color != self.last_ink {
-                            self.bytes.extend_from_slice(colors.foreground(color));
-                            self.last_ink = color;
-                        }
-                    }
-                    if cell.glyph.is_ascii() {
-                        self.bytes.push(cell.glyph as u8);
-                    } else {
-                        self.bytes
-                            .extend_from_slice(cell.glyph.encode_utf8(&mut [0; 4]).as_bytes());
-                    }
+                let absolute = self.origin.0 + x as u16;
+                let absolute_cost = 4 + digits(absolute as usize + 1) + digits(row as usize + 1);
+                if let Some(col) = cursor
+                    && move_cost(x - col) < absolute_cost
+                {
+                    append_ansi(&mut self.bytes, MoveRight((x - col) as u16));
+                } else {
+                    append_ansi(&mut self.bytes, MoveTo(absolute, row));
+                }
+                while x < end {
+                    push_cell(&mut self.bytes, &mut self.last_ink, next[x], colors);
                     x += 1;
-                    if x == end {
+                    let gap = dirty[x..end]
+                        .iter()
+                        .position(|&different| different)
+                        .unwrap_or(end - x);
+                    if gap == 0 {
+                        continue;
+                    }
+                    let next_change = x + gap;
+                    if next_change == end || !bridge(&next[x..next_change], self.last_ink, colors) {
+                        cursor = Some(x);
+                        x = next_change;
                         break;
                     }
-                    if !bulk && !dirty[x..(x + 3).min(end)].contains(&true) {
-                        // A short, unchanged gap is cheaper than another cursor move.
-                        x += dirty[x..end]
-                            .iter()
-                            .position(|&changed| changed)
-                            .unwrap_or(end - x);
-                        break;
+                    for &cell in &next[x..next_change] {
+                        push_cell(&mut self.bytes, &mut self.last_ink, cell, colors);
                     }
+                    x = next_change;
                 }
             }
         }
@@ -626,6 +640,51 @@ impl Renderer {
     }
 }
 
+fn digits(value: usize) -> usize {
+    if value < 10 {
+        1
+    } else if value < 100 {
+        2
+    } else {
+        3
+    }
+}
+
+fn move_cost(gap: usize) -> usize {
+    3 + digits(gap)
+}
+
+fn bridge(cells: &[Cell], mut ink: u8, colors: &Colors) -> bool {
+    let limit = move_cost(cells.len());
+    let mut cost = 0;
+    for &cell in cells {
+        if cell.ink != INK {
+            let key = colors.key(cell.ink);
+            if key != ink {
+                cost += colors.foreground(key).len();
+                ink = key;
+            }
+        }
+        cost += cell.glyph.len_utf8();
+        if cost >= limit {
+            return false;
+        }
+    }
+    true
+}
+
+fn push_cell(bytes: &mut Vec<u8>, ink: &mut u8, cell: Cell, colors: &Colors) {
+    if cell.ink != INK {
+        let key = colors.key(cell.ink);
+        if key != *ink {
+            bytes.extend_from_slice(colors.foreground(key));
+            *ink = key;
+        }
+    }
+    let mut glyph = [0; 4];
+    bytes.extend_from_slice(cell.glyph.encode_utf8(&mut glyph).as_bytes());
+}
+
 fn output_budget(w: u16, h: u16) -> u64 {
     // Big terminal grids cost more for the emulator to repaint, even at the same byte rate.
     let cells = u64::from(w) * u64::from(h);
@@ -636,6 +695,33 @@ fn output_budget(w: u16, h: u16) -> u64 {
 mod tests {
     use super::*;
     use crate::theme::shade;
+
+    #[test]
+    fn resized_renderer_preserves_a_partially_written_transaction() {
+        let mut renderer = Renderer::new(80, 24);
+        renderer
+            .bytes
+            .extend_from_slice(b"\x1b[?2026h\x1b[2;30Hbody\x1b[?2026l");
+        renderer.offset = 12;
+        let pending = renderer.bytes[renderer.offset..].to_vec();
+        renderer.resize(144, 48);
+        assert_eq!(&renderer.bytes[renderer.offset..], pending);
+        assert!(renderer.invalid);
+        assert_eq!(renderer.previous.w, 144);
+    }
+
+    #[test]
+    fn spans_choose_relative_cursor_motion_for_longer_gaps() {
+        use crate::{config::Palette, theme::ColorMode};
+        let mut frame = Frame::new(35, 15);
+        let ink = shade(0, 0.73);
+        frame.put(1, 11, 'a', ink);
+        frame.put(18, 11, 'b', ink);
+        let mut renderer = Renderer::new(35, 15);
+        renderer.sync = false;
+        renderer.encode(&frame, &Colors::new(Palette::Amber, ColorMode::Basic));
+        assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
+    }
 
     #[test]
     fn frame_clips_erases_and_resizes() {
