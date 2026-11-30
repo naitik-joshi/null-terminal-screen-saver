@@ -160,7 +160,7 @@ mod tests {
             };
             for (style, (w, h)) in [
                 (SpectrumStyle::Bars, (1, 1)),
-                (SpectrumStyle::Radial, (88, 25)),
+                (SpectrumStyle::Halo, (88, 25)),
                 (SpectrumStyle::Mirror, (14, 4)),
                 (SpectrumStyle::Bars, (180, 49)),
             ] {

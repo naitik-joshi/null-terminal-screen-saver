@@ -65,9 +65,9 @@ fn swap_variant(config: &mut Config, slot: usize, direction: isize) -> &'static 
         return match config.spectrum {
             Mirror => "Mirror",
             Bars => "Bars",
-            Radial => "Radial",
+            Halo => "Halo",
             Ribbon => "Ribbon",
-            Waterfall => "Waterfall",
+            Terrain => "Terrain",
         };
     }
     let current = match config.dimension {
@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(cycle.manual(&mut config, -1), Some("Cube"));
         config.scene = Mode::Spectrum;
         cycle.enter();
-        assert_eq!(cycle.manual(&mut config, 1), Some("Radial"));
+        assert_eq!(cycle.manual(&mut config, 1), Some("Ribbon"));
         assert!(!cycle.tick(&mut config, 25.0, true));
     }
 

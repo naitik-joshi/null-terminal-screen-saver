@@ -477,7 +477,7 @@ pub fn sync_supported() -> bool {
             || term == "xterm-kitty")
 }
 
-const MAX_COLUMNS: usize = 400;
+pub(crate) const MAX_COLUMNS: usize = 400;
 const MAX_ROWS: u16 = 144;
 const OUTPUT_CHUNK: usize = 32 * 1024;
 const OUTPUT_BURST: f64 = 48.0 * 1024.0;

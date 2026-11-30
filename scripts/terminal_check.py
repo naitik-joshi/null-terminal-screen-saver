@@ -120,7 +120,7 @@ def check_variants(binary, env, path):
     with Session(binary, ["spectrum", "--no-audio"], env) as app:
         app.until(ENTER)
         app.send(b"V")
-        app.until(b"Waterfall")
+        app.until(b"Terrain")
         app.send(b"v")
         app.until(b"Mirror")
         app.quit_with()

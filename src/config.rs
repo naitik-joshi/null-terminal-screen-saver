@@ -136,13 +136,20 @@ choices!(DimensionObject {
     Sphere,
     Cube
 });
-choices!(SpectrumStyle {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpectrumStyle {
+    #[default]
     Mirror,
     Bars,
-    Radial,
     Ribbon,
-    Waterfall
-});
+    #[serde(alias = "radial")]
+    #[value(alias = "radial")]
+    Halo,
+    #[serde(alias = "waterfall")]
+    #[value(alias = "waterfall")]
+    Terrain,
+}
 choices!(SpectrumColor {
     Global,
     Frequency,
@@ -584,6 +591,23 @@ mod tests {
             parse(b"scene = 'hyperspace'").unwrap().scene,
             Mode::Singularity
         );
+    }
+
+    #[test]
+    fn old_spectrum_names_work_in_both_config_and_cli() {
+        for (name, style) in [
+            ("radial", SpectrumStyle::Halo),
+            ("waterfall", SpectrumStyle::Terrain),
+        ] {
+            assert_eq!(
+                parse(format!("spectrum = '{name}'").as_bytes())
+                    .unwrap()
+                    .spectrum,
+                style
+            );
+            let cli = Cli::try_parse_from(["null", "spectrum", "--style", name]).unwrap();
+            assert_eq!(cli.apply(Config::default()).spectrum, style);
+        }
     }
 
     #[test]

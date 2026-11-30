@@ -4,14 +4,16 @@ use crate::{
     audio::BANDS,
     config::{SpectrumColor, SpectrumStyle},
     terminal::Frame,
-    theme::{INK, shade},
+    theme::shade,
 };
 
 use super::SceneFrame;
 
 #[derive(Default)]
 pub struct Spectrum {
-    rays: Vec<(f32, f32)>,
+    halo_size: (i32, i32, i32),
+    halo_pixels: Vec<(i32, i32, f32, usize)>,
+    rays: Vec<(f32, f32, f32)>,
     values: [f32; BANDS],
     peaks: [f32; BANDS],
     history: Vec<[u8; BANDS]>,
@@ -22,7 +24,7 @@ pub struct Spectrum {
 impl Spectrum {
     pub fn draw(&mut self, frame: &mut Frame, ctx: &SceneFrame<'_>) {
         let presence = ctx.audio.presence;
-        if ctx.config.spectrum == SpectrumStyle::Waterfall {
+        if ctx.config.spectrum == SpectrumStyle::Terrain {
             self.history_timer += ctx.dt;
             if self.history_timer >= 1.0 / 14.0 || self.history.is_empty() {
                 self.history_timer %= 1.0 / 14.0;
@@ -56,11 +58,11 @@ impl Spectrum {
                 self.standby(frame, ctx, top, bottom);
             } else {
                 match ctx.config.spectrum {
-                    SpectrumStyle::Radial if frame.w >= 32 && bottom - top >= 10 => {
-                        self.radial(frame, ctx, top, bottom);
+                    SpectrumStyle::Halo if frame.w >= 32 && bottom - top >= 10 => {
+                        self.halo(frame, ctx, top, bottom);
                     }
                     SpectrumStyle::Ribbon => self.ribbon(frame, ctx, top, bottom),
-                    SpectrumStyle::Waterfall => self.waterfall(frame, ctx, top, bottom),
+                    SpectrumStyle::Terrain => self.terrain(frame, ctx, top, bottom),
                     style => self.columns(frame, ctx, top, bottom, style != SpectrumStyle::Bars),
                 }
             }
@@ -228,125 +230,140 @@ impl Spectrum {
                 }
                 .round() as i32;
                 for sub in first..=end {
-                    let glyph = if ctx.config.ascii {
-                        if end - first > 2 { '|' } else { '-' }
-                    } else if sub % 2 == 0 {
-                        '▀'
+                    if ctx.config.ascii {
+                        f.put(
+                            margin + x,
+                            sub / 2,
+                            if end - first > 2 { '|' } else { '-' },
+                            ink,
+                        );
                     } else {
-                        '▄'
-                    };
-                    f.put(margin + x, sub / 2, glyph, ink);
+                        f.half(margin + x, sub, ink);
+                    }
                 }
                 previous[layer] = current;
             }
         }
     }
 
-    fn waterfall(&self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
-        let margin = (f.w / 12).max(2);
-        let width = f.w - 2 * margin;
-        let depth = (bottom - top).max(1) as usize;
+    fn terrain(&self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
         let len = self.history.len();
-        let recent = if len == 72 {
-            (self.head + len - 1) % len
-        } else {
-            len.saturating_sub(1)
-        };
-        for age in 0..len.min(depth * 2) {
-            let values = &self.history[(recent + len - age) % len];
-            let direction = 1.0 - age as f32 / (depth * 2).max(1) as f32;
-            if age % 2 != 0 {
-                continue;
+        if len == 0 {
+            return;
+        }
+        let newest = (self.head + len - 1) % len;
+        let span = (bottom - top) as f32;
+        let layers = (span * 0.59).round().clamp(4.0, 16.0) as usize;
+        // Front-to-back hidden-line removal keeps each ridge legible. A fixed
+        // depth samples fractional history ages as the ring advances at 14 Hz.
+        let mut horizon = [i32::MAX; crate::terminal::MAX_COLUMNS];
+        for layer in 0..layers {
+            let z = layer as f32 / (layers - 1) as f32;
+            let age = (z * 65.0 - self.history_timer * 14.0).max(0.0);
+            if age.ceil() as usize >= len {
+                break;
             }
-            let older = if age + 1 < len {
-                &self.history[(recent + len - age - 1) % len]
-            } else {
-                &[0; BANDS]
-            };
+            let idx = (newest + len - age as usize) % len;
+            let older = (idx + len - 1) % len;
+            let bands: [f32; BANDS] = std::array::from_fn(|i| {
+                let a = self.history[idx][i] as f32;
+                (a + (self.history[older][i] as f32 - a) * age.fract()) / 255.0
+            });
+            let scale = 1.0 / (1.0 + 1.65 * z);
+            let width = (f.w as f32 * (0.90 * scale)).max(2.0) as i32;
+            let left = (f.w - width) / 2 + (f.w as f32 * z * 0.075) as i32;
+            let base = top as f32 + span * (0.18 + 0.80 * scale.powi(2));
+            let mut previous = None;
             for x in 0..width {
-                let pos = x as f32 / (width - 1).max(1) as f32;
-                let band = (pos * (BANDS - 1) as f32).round() as usize;
-                let ink = |sample: u8| {
-                    let value = f32::from(sample) / 255.0;
-                    if value < 0.035 {
-                        INK
+                let pos = x as f32 / (width - 1) as f32;
+                let amp = Self::amplitude(&bands, pos);
+                let y = (2.0
+                    * (base - span * 0.46 * scale * amp + (pos - 0.5) * scale * span * 0.14))
+                    .round() as i32;
+                let prev = previous.replace(y).unwrap_or(y);
+                let column = left + x;
+                let edge = &mut horizon[column as usize];
+                let ink = color(
+                    ctx,
+                    pos,
+                    amp,
+                    (0.26 + scale * 0.47 + amp * 0.28).min(1.0),
+                    if layer < 3 { 0 } else { 1 },
+                );
+                for sy in y.min(prev).max(top * 2)..=y.max(prev).min(*edge - 1).min(bottom * 2 - 1)
+                {
+                    if ctx.config.ascii {
+                        f.put(
+                            column,
+                            sy / 2,
+                            if y.abs_diff(prev) > 1 { '/' } else { '-' },
+                            ink,
+                        );
                     } else {
-                        color(
-                            ctx,
-                            pos,
-                            value,
-                            (0.26 + value * 0.71) * (0.33 + direction * 0.67),
-                            0,
-                        )
+                        f.half(column, sy, ink);
                     }
-                };
-                let upper = ink(values[band]);
-                let lower = ink(older[band]);
-                let y = top + (age / 2) as i32;
-                if upper == INK && lower == INK {
-                    continue;
                 }
-                if ctx.config.ascii {
-                    f.put(
-                        margin + x,
-                        y,
-                        if values[band] > 127 { '#' } else { ':' },
-                        upper.max(lower),
-                    );
-                } else {
-                    f.halves(margin + x, y, upper, lower);
-                }
+                *edge = (*edge).min(y.min(prev));
             }
         }
     }
 
-    fn radial(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
-        if self.rays.is_empty() {
-            self.rays.extend((0..BANDS).map(|i| {
-                let (y, x) = (i as f32 * TAU / BANDS as f32 - TAU / 4.0).sin_cos();
-                (x * 2.0, y)
-            }));
-        }
-        let center = (f.w / 2, (top + bottom - 1) / 2);
-        let radius = ((bottom - top) as f32 * 0.47)
-            .min(f.w as f32 * 0.23)
-            .min(30.0);
-        let base = radius * 0.52;
-        let max = radius - base;
-        for (index, &(ux, uy)) in self.rays.iter().enumerate() {
-            let pos = index as f32 / BANDS as f32;
-            let spread = self.values[index].min(1.0) * max;
-            for offset in 0..=spread.round() as i32 {
-                let r = base + offset as f32;
-                let x = center.0 + (ux * r).round() as i32;
-                let y = center.1 + (uy * r).round() as i32;
-                let cap = offset as f32 >= spread - 0.55;
-                let ink = color(
-                    ctx,
-                    pos,
-                    self.values[index],
-                    0.28 + pos * 0.16 + offset as f32 / radius * 0.75 + ctx.audio.beat * 0.09,
-                    usize::from(index >= BANDS / 2),
-                );
-                f.put(
-                    x,
-                    y,
-                    if cap {
-                        '+'
-                    } else if ctx.config.ascii {
-                        '.'
-                    } else {
-                        '·'
-                    },
-                    ink,
-                );
+    fn halo(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
+        let radius = ((bottom - top) as f32 * 0.98).min(f.w as f32 * 0.46);
+        let inner = radius * 0.45;
+        let reach = radius - inner - 1.0;
+        if self.halo_size != (f.w, top, bottom) {
+            self.halo_size = (f.w, top, bottom);
+            let count = (radius * 4.4).round().clamp(80.0, 384.0) as usize;
+            self.rays.resize(count, (0.0, 0.0, 0.0));
+            self.halo_pixels.clear();
+            for sy in top * 2..bottom * 2 {
+                let dy = (sy - (top + bottom)) as f32;
+                for x in (f.w / 2 - radius.ceil() as i32 - 1)..=(f.w / 2 + radius.ceil() as i32 + 1)
+                {
+                    let dx = x as f32 - (f.w - 1) as f32 * 0.5;
+                    let r = dx.hypot(dy);
+                    if r >= inner - 2.0 && r <= radius + 0.6 {
+                        let angle = (dy.atan2(dx) / TAU + 1.25).fract();
+                        self.halo_pixels
+                            .push((x, sy, r, (angle * count as f32) as usize % count));
+                    }
+                }
             }
         }
-        if radius > 7.0 {
-            let light = shade(1, 0.55);
-            f.put(center.0, center.1, '+', light);
-            for x in [-4, -2, 2, 4] {
-                f.put(center.0 + x, center.1, '-', shade(1, 0.23));
+        let count = self.rays.len() as f32;
+        for (i, ray) in self.rays.iter_mut().enumerate() {
+            let freq = ((i as f32 / count) * 2.0 - 1.0).abs();
+            *ray = (
+                freq,
+                Self::amplitude(&self.values, freq).min(1.0) * reach,
+                Self::amplitude(&self.peaks, freq).min(1.0) * reach,
+            );
+        }
+        for &(x, sy, r, i) in &self.halo_pixels {
+            let (freq, amp, peak) = self.rays[i];
+            let d = r - inner;
+            let light = if d < -1.0 {
+                0.23
+            } else if d <= 0.35 {
+                0.85
+            } else if d <= amp + 0.5 {
+                (0.28 + 0.48 * d / amp.max(1.0)) * (amp + 0.85 - d).clamp(0.3, 1.0)
+            } else if (d - peak).abs() < 0.54 {
+                0.82
+            } else {
+                continue;
+            };
+            let light = if d > 1.0 && d < amp - 0.7 && i % 3 == 0 {
+                light * 0.62
+            } else {
+                light
+            };
+            let ink = color(ctx, freq, amp / reach.max(1.0), light, usize::from(d < 0.0));
+            if ctx.config.ascii {
+                f.put(x, sy / 2, if light > 0.7 { '#' } else { '+' }, ink);
+            } else {
+                f.half(x, sy, ink);
             }
         }
     }
@@ -370,11 +387,11 @@ mod tests {
     use crate::{audio::Signal, config::Config};
 
     #[test]
-    fn waterfall_keeps_a_fixed_history_and_draws_real_bands() {
+    fn terrain_keeps_a_fixed_history_and_draws_real_bands() {
         let mut spectrum = Spectrum::default();
         let mut frame = Frame::new(104, 32);
         let config = Config {
-            spectrum: SpectrumStyle::Waterfall,
+            spectrum: SpectrumStyle::Terrain,
             ..Config::default()
         };
         let audio = Signal {
@@ -396,6 +413,6 @@ mod tests {
             );
         }
         assert_eq!(spectrum.history.len(), 72);
-        assert!(frame.occupied() > 800);
+        assert!(frame.occupied() > 200);
     }
 }
