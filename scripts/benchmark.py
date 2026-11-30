@@ -180,7 +180,8 @@ def sample(binary, work, scene, fps, size, audio, args):
                     app.send(b"q")
                     if scene in ("cmatrix", "cacafire"):
                         app.process.send_signal(signal.SIGTERM)
-            if args.pointer_sweep and scene == "inferno" and quit_at is None and now >= next_pointer:
+            if (args.pointer_sweep and scene == "inferno" and quit_at is None
+                    and first_frame is not None and now >= next_pointer):
                 phase = (now - started) * 1.8
                 x = int(width * (0.50 + 0.35 * math.sin(phase)))
                 y = int(height * (0.72 + 0.13 * math.cos(phase * 0.83)))
@@ -192,7 +193,7 @@ def sample(binary, work, scene, fps, size, audio, args):
                 keys = os.read(input_fd, 4096)
                 if b"\x03" in keys or keys.lower() == b"q":
                     interrupted = True
-                elif keys and quit_at is None:
+                elif keys and quit_at is None and first_frame is not None:
                     app.send(keys)
                     if measured_from is not None:
                         input_bytes += len(keys)
@@ -332,7 +333,10 @@ def main():
                             if key in row and key in baseline:
                                 row[name + "_increment_pp"] = round(row[key] - baseline[key], 3)
                         rows.append(row)
-                        cadence = f"{row['fps']:5.1f} cadence" if "fps" in row else "cadence unavailable"
+                        if "completed_fps" in row:
+                            cadence = f"{row['fps']:5.1f} generated/s, {row['completed_fps']:5.1f} completed/s"
+                        else:
+                            cadence = f"{row['fps']:5.1f} generated/s" if "fps" in row else "cadence unavailable"
                         cpu = f"{row['app_cpu']:5.2f}% CPU" if "app_cpu" in row else "CPU unavailable"
                         print(f"{label:7} {scene:10} {size[0]}×{size[1]} {fps:2} "
                               f"{cadence}, {row['pty_kib_s']:7.2f} KiB/s, app {cpu}", flush=True)

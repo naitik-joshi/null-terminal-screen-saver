@@ -1,78 +1,76 @@
-# Performance and release validation
+# Performance and verification
 
-The measurements use Apple Silicon M4, macOS 27.2.1 and optimized Rust 1.100.1 builds. CPU is the percentage of one logical core. RSS is the end-of-sample resident size. Traffic comes from bytes read from the actual PTY. Completed draws measure the terminal stream. The display presentation rate depends on the emulator and was not measured here.
+Tests were run on the Apple Silicon M4 Mac. CPU percentages refer to one logical core. NULL generates states, writes VT transactions, and waits for the terminal emulator to consume them. Completion measures the final byte of a transaction. The emulator's actual presentation timing was unmeasured. Percentiles use monotonic timestamps and 0.1 ms histogram bins.
 
-## Four-grid comparison
+## Terminal.app with music and pointer movement
 
-Audio and weather were off. Both builds used truecolor and a 60 FPS setting. The prior release was sampled for 5 seconds after 2 seconds of warm-up. The current release was sampled for 8 seconds after 3 seconds of warm-up. The table shows completed whole-frame draws per second.
+The user ran the comparison in their normal Terminal.app at 211×49 with CAVA and real system playback. The controlled pair used Mocha in both builds and replayed the same pointer path. It collected 354 and 357 injected pointer events over the measured interval. Recorded input also includes any physical pointer movement. The test used a 4-second warm-up and 12 seconds per build.
 
-| Scene | 104×32 | 150×40 | 180×54 | 211×49 |
-| --- | ---: | ---: | ---: | ---: |
-| Identity | 32.3 → 48.7 | 35.4 → 56.4 | 36.2 → 57.6 | 36.2 → 59.1 |
-| Rain | 40.2 → 59.8 | 40.2 → 60.1 | 10.5 → 60.1 | 5.8 → 60.1 |
-| Spectrum | 10.3 → 15.8 | 14.8 → 21.2 | 17.7 → 24.5 | 20.6 → 28.2 |
-| Dimension | 53.0 → 60.1 | 17.7 → 60.0 | 0.0 → 60.0 | 0.0 → 60.0 |
-| Inferno | 30.0 → 60.0 | 10.4 → 60.0 | 0.0 → 60.0 | 0.0 → 60.0 |
-| Hyperspace | 60.2 → 60.1 | 23.4 → 60.1 | 0.0 → 60.1 | 0.0 → 60.1 |
+| 211×49 Inferno | Previous release | Final build |
+| --- | ---: | ---: |
+| Generated frames/s | 59.8 | 60.0 |
+| Completed draws/s | **16.1** | **54.6** |
+| Generated states coalesced | 526 | 65 |
+| Terminal traffic | 409.2 KiB/s | 358.1 KiB/s |
+| NULL + CAVA CPU | 2.00% | 1.67% |
+| Terminal.app CPU increase over idle | +39.67 pp | +41.81 pp |
+| WindowServer CPU increase over idle | +15.78 pp | +11.93 pp |
+| GPU samples across the desktop | 11–34% | 10–11% |
 
-A prior result of zero whole draws means the old build sent partial row batches. The new renderer records zero partial row batches in all 24 cases. It generates approximately 60 frames/s in every case. Static cells account for the lower draw counts in silent Spectrum and some Identity samples. There is no need for another write when a composed state is unchanged. Small readings above 60 reflect the boundaries of the application statistics window.
+The new build's frame-generation p50/p95/p99 were **16.6/17.4/17.6 ms**. Its terminal-completion p50/p95/p99 were **16.8/33.0/39.6 ms**. The prior release did not record completion percentiles. Terminal.app sustains relatively high incremental CPU even with fewer bytes. The final run delivered many more changed frames, and its tail still includes visible-length gaps. The user's experience of 11–15 draws/s is consistent with the old controlled sample and the transport bottleneck. [Controlled native data](benchmarks/v4-terminal-fire-paired.json)
 
-| 211×49 | Generated/s | Completed/s | p95 interval | KiB/s | CPU | RSS |
+The initial ambient baseline measured +30.70 pp Terminal.app CPU for Rain and +36.98 pp for Inferno. Inferno generated 60.0 frames/s and completed 47.1. An earlier live sample without the final heat stabilization completed 24.8 Inferno draws/s with a 74.8 ms p99. The intermediate test received roughly twice the pointer input of its predecessor. Live Spectrum completed 60.0 draws/s in that run. The user's separate comparison felt smoother in Ghostty, while the 211×49 Terminal.app traces showed congestion even when generation was steady. These comparisons do not establish physical presentation FPS or system power.
+
+[Ambient Terminal.app baseline](benchmarks/v4-terminal-before.json) · [Earlier live baseline](benchmarks/v4-terminal-live-before.json) · [Intermediate live follow-up](benchmarks/v4-terminal-live-after.json)
+
+## Two-grid PTY results
+
+Audio was off, with 3 seconds of warm-up and 8 seconds of recording. The last five columns are for 211×49, with intervals in milliseconds. Calm Identity and silent Spectrum reuse unchanged cells and therefore send fewer draws.
+
+| Scene | 150×40 draws/s | 211×49 draws/s | Generated p50/p95/p99 | Draw p50/p95/p99 | KiB/s | NULL CPU |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Identity | 60.0 | 59.1 | 18.2 ms | 18.8 | 1.00% | 6.67 MiB |
-| Rain | 60.0 | 60.1 | 18.1 ms | 64.2 | 0.75% | 6.58 MiB |
-| Spectrum | 60.0 | 28.2 | 17.8 ms | 9.9 | 0.37% | 6.56 MiB |
-| Dimension | 60.0 | 60.0 | 18.0 ms | 277.8 | 3.00% | 6.95 MiB |
-| Inferno | 60.0 | 60.0 | 18.0 ms | 440.7 | 3.25% | 6.70 MiB |
-| Hyperspace | 60.0 | 60.1 | 16.9 ms | 109.3 | 1.37% | 6.69 MiB |
+| Identity | 53.4 | 54.7 | 16.6/17.6/18.4 | 16.6/18.1/33.6 | 12.0 | 0.38% |
+| Rain | 60.1 | 60.1 | 16.6/17.7/18.4 | 16.6/17.7/18.4 | 68.8 | 0.75% |
+| Inferno | 60.1 | 60.0 | 16.6/18.0/18.5 | 16.6/18.4/19.4 | 216.6 | 2.50% |
+| Dimension | 60.0 | 60.0 | 16.6/18.2/18.5 | 16.6/18.4/19.9 | 435.5 | 3.25% |
+| Spectrum | 21.2 | 28.2 | 16.6/18.2/18.6 | 33.3/50.0/67.3 | 9.9 | 0.38% |
+| Orbit | 60.0 | 60.1 | 16.6/18.1/18.5 | 16.6/18.1/18.8 | 114.0 | 0.87% |
+| Galaxy | 60.0 | 59.6 | 16.6/17.5/18.4 | 16.6/18.0/23.9 | 462.1 | 1.75% |
+| Singularity | 60.1 | 60.1 | 16.6/17.4/17.5 | 16.6/17.4/17.5 | 28.8 | 0.75% |
 
-The raw files include before-and-after CPU, RSS, bytes, generated frames, skipped draws, coalesced states, zero-progress writes, row batches, and p95 intervals at each size. No renderer caps due to scene selection remain. [Previous release](benchmarks/v3-pty-before.json) · [Current release](benchmarks/v3-pty-after.json)
+The common scenes below used the same two sizes in both builds. Scene seeds vary across benchmark launches. The higher-resolution Dimension rendering increases traffic under this test. The new Galaxy is also a dense workload.
 
-## Sustained and visible examples
+| Scene at 211×49 | KiB/s, prior → current | NULL CPU, prior → current |
+| --- | ---: | ---: |
+| Identity | 16.4 → 12.0 | 0.62% → 0.38% |
+| Rain | 64.6 → 68.8 | 0.75% → 0.75% |
+| Inferno | 439.7 → 216.6 | 2.00% → 2.50% |
+| Dimension | 276.9 → 435.5 | 1.62% → 3.25% |
+| Spectrum | 9.9 → 9.9 | 0.37% → 0.38% |
 
-A matched 32-second Inferno run at 211×49 followed a 7-second warm-up per case. The prior build sent about 20 partial batches/s and completed zero whole draws/s. The new build completed 60.0 whole draws/s, with a 17.2 ms p95 generation interval. The cost rose from 60.0 to 449.0 KiB/s and from 0.81% to 2.62% NULL CPU. The current release used 5.30 MiB RSS in that run. [Sustained PTY comparison](benchmarks/v3-inferno-sustained.json)
+The measured NULL RSS across the 16 final cases was 5.14–7.09 MiB. A controlled, audio-off Mocha pointer sweep at 211×49 reduced Inferno from **567.0 to 289.4 KiB/s** and **3.58% to 2.92% CPU**. Eco completed 15.0 draws/s at 167.2 KiB/s and 0.71% CPU. Balanced completed 30.0 draws/s at 227.1 KiB/s and 1.28% CPU under that pointer workload.
 
-A visible 30-second Ghostty run at 211×49 completed 59.3 terminal draws/s and used 2.80% NULL CPU. WindowServer moved from 30.84% idle to 30.32% during the workload. Whole-device GPU snapshots ranged from 0–34% idle and 14–37% active. The process sample captured Ghostty's 6.43% idle CPU but omitted its active process counter. These GPU and WindowServer readings include the rest of the desktop. Terminal.app's actual maximized result and hardware display FPS remain open. [Visible sample](benchmarks/v3-ghostty-sustained.json)
+[Prior PTY runs](benchmarks/v4-before.json) · [Final PTY runs](benchmarks/v4-final.json) · [Pointer sweep](benchmarks/v4-fire-pointer.json) · [Eco and Balanced](benchmarks/v4-eco-balanced.json)
 
-A second visible run used a matched 14-second before-and-after comparison. Ghostty's idle process used 0.71% CPU, compared with 5.64% for the prior fire and 17.13% for the new fire. NULL plus incremental emulator CPU was about **19.0 percentage points** for the new fire. Complete draws improved from zero to 58.6/s. The measured desktop had a further 26.85-point WindowServer increase in this sample. The earlier 30-second visible sample showed a much higher idle WindowServer load and no increase during fire, so the compositor and GPU costs need a controlled Terminal.app follow-up before attributing a sustained overhead to NULL. [Matched visible comparison](benchmarks/v3-ghostty-paired.json)
+## What changed and what remains
 
-At 104×32, stock cacafire in its ncurses driver used 25.79% CPU and sent 1,542 KiB/s. NULL’s Inferno used 1.20% CPU and sent 131.6 KiB/s while completing about 60 draws/s. These samples compare process and transport cost for the installed versions and their different visual effects. The benchmark cannot count cacafire's actual displayed frames. [Fire comparison](benchmarks/v3-legacy.json)
+The scheduler advances on monotonic deadlines. It skips overdue presentation slots instead of producing a backlog of catch-up frames. Input and overlay redraws use the current simulation instant. The renderer keeps a coherent transaction in flight and skips unchanged rows. Two-color blocks can swap foreground and background when the resulting cells are visually equivalent. Fully filled blocks keep the existing background or reuse a background fill when cheaper. Inferno preserves its 36 Hz heat simulation, interpolation, and pointer turbulence. A small hysteresis stops each half-cell crossing the same color boundary repeatedly. The pointer vicinity keeps tighter thresholds and the effect eases out after inactivity.
 
-The Mac reported nominal thermal pressure and no recorded thermal warning in a spot check on AC power. No attributable energy or watt measurements were available. Additional CPU used by the emulator matters for sustained battery use.
+Terminal.app was tested at 211×49. The 150×40 results were captured through a headless PTY. No high-speed monitor recording or attributable watt measurement was collected. The recorded GPU and WindowServer samples include other desktop activity. A separate macOS thermal-pressure snapshot on AC reported nominal. Raw values and idle baselines are retained for follow-up. Terminal.app's synchronous-update capability remains disabled through normal feature detection.
 
-Economy settings also reduced traffic in the 211×49 fire test. Eco completed about 15 draws/s at 260 KiB/s and 1.71% NULL CPU. Balanced completed about 30 draws/s at 353 KiB/s and 2.28% CPU. [Eco and Balanced samples](benchmarks/v3-power-modes.json)
+## Audio and release checks
 
-A two-second weather latency fixture preserved 60.0 generated frames/s with no coalescing. Identity's p95 interval was 17.4 ms with weather off and 17.3 ms with the fixture on. [Weather pacing samples](benchmarks/v3-weather-pacing.json)
+Native Spectrum and Inferno were verified in the authorized Terminal.app. Installed CAVA was also tested in all eight scenes with synthetic PCM at 211×49 through a private FIFO. NULL and CAVA combined measured 2.00–5.20% CPU and 11.64–15.17 MiB RSS where both counters were sampled. The captures of all five Spectrum styles use deterministic synthetic frequency bands. [Audio setup and manual verification](audio.md) · [Offline audio results](benchmarks/v4-offline-audio.json)
 
-## What changed
-
-The renderer keeps one complete transaction in flight and coalesces unsent states. It caches color commands, merges foreground and background SGR when both change, combines nearby changed spans by byte cost, and erases long blank suffixes with one command. It resumes promptly after short writes on macOS. A viewport-scaled token bucket allows more headroom under healthy throughput and backs off after repeated zero-progress writes. The byte cap remains finite at 256 KiB/s to 2 MiB/s. Ordinary ANSI is used without synchronized-update support.
-
-Effects can update at independent rates within the presentation interval. Inferno advances a 36 Hz heat field and interpolates between states. Spectrum smooths CAVA's 30 Hz bands and stores at most 72 waterfall samples. Balanced 30 FPS, Eco 15 FPS and Adaptive remain available.
-
-## Verification checklist
-
-- [x] Six scenes, automatic cycling, object and style selection, optional overlays, pause, identity and keyboard settings.
-- [x] Twelve palettes including the four Catppuccin flavors. Tests compare audio-driven and quiet output in each scene and palette.
-- [x] Settings reset requires Ctrl+R and confirmation. Unit and terminal tests cover migration, saving, cancellation and reset.
-- [x] Fullscreen resize and restoration under stalled output, Ctrl+C and SIGTERM.
-- [x] Weather off by default, explicit saved opt-in, stale and fresh cache behavior, and a live Open-Meteo check for a temporary London configuration. The Apple Silicon battery readout was verified.
-- [x] macOS ARM64 release, Linux ARM64, Windows x86-64 MSVC and Intel macOS compile checks.
-- [ ] Sustained measurement in maximized Terminal.app, actual display presentation timing, native hardware playback across all six scenes, and power attributable to NULL.
-
-The user's Terminal.app test confirmed native Core Audio Tap playback in Spectrum after granting System Audio Recording Only. The automation runner does not share that permission. The local checks use installed CAVA over a private FIFO and separate deterministic audio fixtures, including silence and cleanup tests. [Audio validation](audio.md)
-
-The offline six-scene audio run used Homebrew CAVA on synthetic PCM at 211×49, with 3 seconds of warm-up and 5 seconds per scene. NULL and CAVA together used 0.80–4.99% CPU and 11.66–15.22 MiB RSS. Active Spectrum completed 58.2 terminal draws/s. The result measures FFT, transport and rendering overhead from a fixture source. [Offline audio measurement](benchmarks/v3-offline-audio.json)
-
-The final Apple Silicon executable is 1.46 MiB and the verified archive is 716 KiB. Build caches are outside the distribution archive and excluded from Git. Formatting, Clippy with warnings denied, 28 unit tests and the terminal regression suite passed.
+The Apple Silicon executable is 1.54 MiB and its verified archive is 746 KiB. Formatting, Clippy with warnings denied, 34 unit tests, eight-scene PTY regression tests, and compile checks for Intel macOS, Linux ARM64, and Windows x86-64 passed. The regression suite covers resize and restoration under backpressure, settings persistence and confirmation, next/previous variants, and audio cleanup.
 
 ## Reproduce
 
 ```sh
 cargo build --release --locked
 python3 scripts/terminal_check.py
-python3 scripts/benchmark.py --grid 211x49 --fps 60 --seconds 15 --warmup 5
-python3 scripts/benchmark.py --visible --gpu --fps 60 --seconds 15 --warmup 5
+python3 scripts/benchmark.py --visible --audio --gpu --pointer-sweep --theme mocha \
+  --grid 211x49 --scene inferno --fps 60 --seconds 12 --warmup 4
 ```
 
-Without `--grid`, a visible run uses the tty's measured dimensions. Maximize the window before sampling and keep it stable during the run. Use repeated `--scene` arguments for all six scenes and `--before /path/to/previous/null` for a matched comparison. The visible harness displays an idle status line before the scenes.
+Start that benchmark in the terminal that already has CAVA recording permission. Keep the window stable. The pointer sweep is deterministic. Leave the physical mouse still for a tighter comparison. Add `--before /path/to/old/null` to compare with a prior build. The printed summary shows generated frames and complete draws separately.

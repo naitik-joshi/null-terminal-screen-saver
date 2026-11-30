@@ -19,12 +19,16 @@ A subprocess fixture exercises the stdout pipe and verifies playback-state trans
 
 The Core Audio tap setup follows [CAVA 1.0.0's tap implementation](https://github.com/karlstav/cava/blob/1.0.0/input/coreaudio_tap.m) and [Apple's Core Audio tap documentation](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps). Output and capture defaults were checked against [CAVA's example config](https://github.com/karlstav/cava/blob/1.0.0/example_files/config), [raw output source](https://github.com/karlstav/cava/blob/1.0.0/output/raw.c), [PipeWire input](https://github.com/karlstav/cava/blob/1.0.0/input/pipewire.c), [PulseAudio input](https://github.com/karlstav/cava/blob/1.0.0/input/pulse.c), and [Windows input](https://github.com/karlstav/cava/blob/1.0.0/input/winscap.c).
 
+## Verify playback
+
+In the authorized Terminal.app tab with music playing, run `./target/release/null spectrum --audio-setup`. Press **H** to confirm **AUDIO LIVE** if the HUD is hidden. Press **V** or **Shift+V** to move through the five visualization styles. Use the arrow keys to visit other scenes. In Identity, look for a bass-driven expansion and a short chromatic separation at a transient. In Rain, listen for the difference between stream acceleration, a traveling density front, and brief flashes. Pause playback to see each scene settle toward ambient motion.
+
 ## Verification
 
-The user verified actual system playback in Terminal.app with Homebrew CAVA 1.0.0 and macOS System Audio Recording Only permission. A separate CLI-runner tap probe reported a permission error in its own launch context, before test playback started. Automated checks use the installed CAVA's FIFO input with generated PCM to validate the 32-band transport, and exercise synthetic audio and silence in NULL. No virtual driver is required for the Terminal.app setup.
+Native Terminal.app tests with CAVA 1.0.0 recorded the backend active during Spectrum and Inferno. Runtime telemetry confirmed audio presence for the full measured portion of the follow-up. The automation runner itself does not have the Terminal.app recording permission. Automated checks use installed CAVA over a private FIFO with synthetic PCM. Separately, deterministic band fixtures exercise all eight scenes, all palettes, and the Spectrum style controls. Those fixture runs do not represent real music playback in the other scenes.
 
 ```sh
 python3 scripts/cava_fifo.py
 ```
 
-[CPU measurements and test scope](performance.md)
+[Native results and offline measurements](performance.md)

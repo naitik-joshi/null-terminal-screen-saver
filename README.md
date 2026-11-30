@@ -1,45 +1,43 @@
 # NULL
 
-Six terminal scenes, from ASCII typography and digital rain to glowing fire and a warped starfield. Run `null` to start with Identity in Acid. A fresh install cycles through the scenes every 30 seconds.
+An audio-reactive terminal screensaver with eight scenes, six flagship palettes, and optional clocks. It starts in Identity with the Acid palette. The default scene cycle advances every 30 seconds.
 
-![NULL Identity in Acid, captured from the release's terminal output](docs/images/identity.png)
+![Identity after its visual redesign](docs/images/identity.png)
 
-[Before](docs/images/scenes-before.png) · [After](docs/images/scenes.png) · [Large-grid Identity](docs/images/identity-large.png) · [Large-grid Inferno](docs/images/inferno-large.png) · [Catppuccin flavors](docs/images/catppuccin.png)
+[Identity before](docs/images/identity-before.png) · [All eight scenes](docs/images/scenes.png) · [Flagship palettes](docs/images/flagship-palettes.png) · [Clock faces](docs/images/clock-styles.png)
 
-## Install
+## Run
 
-Build from a local checkout with stable Rust.
-
-```sh
-cargo install --path . --locked
-null
-```
-
-To try the build without installing, run `cargo build --release --locked` and use `./target/release/null`. On Windows, use `target\release\null.exe` in a VT-compatible console. The local release archive includes the native binary and a short setup guide. Its SHA-256 checksum is alongside it.
+Build from a checkout with stable Rust or unpack the local release archive.
 
 ```sh
-null identity --text "YOUR NAME" --theme mocha
-null dimension --object cube
-null spectrum --style ribbon --spectrum-color frequency --spectrum-palette cool
-null rain --eco --no-audio
-null --settings
-null doctor
+cargo build --release --locked
+./target/release/null
+./target/release/null identity --theme mocha-dark --text "YOUR NAME"
+./target/release/null orbit
+./target/release/null singularity --theme ember
+./target/release/null dimension --object cube
+./target/release/null spectrum --style ribbon --spectrum-color frequency
+./target/release/null rain --clock-style analog --eco
+./target/release/null doctor
 ```
 
-## Scenes
+Use `cargo install --path . --locked` to put `null` on PATH. On Windows, use `target\release\null.exe` in a VT-compatible console.
 
-| Scene | Motion | Terminal recording |
+## Scenes and recordings
+
+| Scene | Composition | Terminal recording |
 | --- | --- | --- |
-| **Identity** | Large ASCII letterforms sit above layered rain, moving scan light and short chromatic glitches. | [Identity](docs/recordings/identity.cast) |
-| **Rain** | Three depths of rain use separate character sets, bright stream heads and traveling audio pulses. | [Rain](docs/recordings/rain.cast) |
-| **Spectrum** | Bars, Mirror, Radial, Ribbon and Waterfall use frequency bands. Silence leaves a quiet scanning line. | [Spectrum](docs/recordings/spectrum.cast) |
-| **Dimension** | A torus, sphere and wireframe cube rotate under directional light. | [Dimension](docs/recordings/dimension.cast) |
-| **Inferno** | Two-tone half blocks render rising heat, wind, flame tongues and sparks. | [Inferno](docs/recordings/inferno.cast) |
-| **Hyperspace** | Tilted nebula arms surround a warped lens as stars curve past the viewer. | [Hyperspace](docs/recordings/hyperspace.cast) |
+| **Identity** | A large title assembles from particles, settles into a layered face, and briefly separates into colored layers before it reconstructs. | [Before](docs/recordings/identity-before.cast) · [After](docs/recordings/identity.cast) |
+| **Rain** | Three depths of falling glyphs, traveling musical fronts, and a ripple that deflects nearby streams as the pointer moves. | [Rain](docs/recordings/rain.cast) |
+| **Inferno** | Interpolated heat, two-tone flames, sparks, and local turbulence under the pointer. | [Inferno](docs/recordings/inferno.cast) |
+| **Dimension** | Sub-cell shading on the torus and sphere, plus the existing wireframe cube. | [Dimension](docs/recordings/dimension.cast) |
+| **Spectrum** | Mirror, Bars, Radial, Ribbon, and Waterfall. Frequency, amplitude, single-color, and rainbow color modes remain available. | [Spectrum](docs/recordings/spectrum.cast) |
+| **Orbit** | A shaded sun, six orbiting planets, rings, and moons. | [Orbit](docs/recordings/orbit.cast) |
+| **Galaxy** | A rotating three-arm spiral with layered dust and a bright nucleus. | [Galaxy](docs/recordings/galaxy.cast) |
+| **Singularity** | A dark silhouette surrounded by bent light, a luminous disk, and orbiting particles. | [Singularity](docs/recordings/singularity.cast) |
 
-The images and asciicasts come from real terminal streams. Play a recording with `asciinema play docs/recordings/identity.cast`. The Spectrum recording and comparison sheet use synthetic frequency bands to show the audio-driven modes. Ribbon displays frequency amplitudes. Waterfall displays recent frequency history. [Spectrum styles](docs/images/spectrum-styles.png) · [Hyperspace in Mocha](docs/images/hyperspace-mocha.png)
-
-Spectrum can follow the global theme or assign colors by frequency, amplitude, a single gradient, or a rainbow. Its separate accent presets include Catppuccin, cool, warm and monochrome. The global theme controls the terminal background and overlays.
+`null hyperspace` still opens Singularity. Old `scene = "hyperspace"` settings load as Singularity. The captures replay real terminal output. Rain and Spectrum use synthetic frequency bands in the recordings. Play a recording with `asciinema play docs/recordings/identity.cast`. [All five Spectrum styles](docs/images/spectrum-styles.png)
 
 ## Controls
 
@@ -47,59 +45,46 @@ Spectrum can follow the global theme or assign colors by frequency, amplitude, a
 | --- | --- |
 | **Left / Right** | Change scene |
 | **Up / Down** | Change intensity |
-| **C / R** | Change palette or pick a random scene |
-| **V** | Cycle Spectrum styles or Dimension objects |
+| **C / R** | Cycle palettes or pick a random scene |
+| **V / Shift+V** | Next or previous Spectrum style or Dimension object |
 | **A / T** | Toggle audio or identity |
-| **H / F** | Toggle HUD or cycle 60, 30, 15 and Adaptive |
+| **H / F** | Toggle HUD or cycle 60, 30, 15, and Adaptive |
 | **S / ?** | Open settings or help |
 | **Space** | Pause or resume |
 | **Esc** | Close help or cancel settings |
 | **Q / Ctrl+C** | Quit |
 
-Settings keep the same scrolling terminal panel. Use arrows to navigate and change values, **Enter** to edit text, **Tab** to preview and **Ctrl+S** to save. Use **Ctrl+R**, then **Y**, to load factory defaults into the preview. **Esc** cancels the edit. Mouse interaction is on by default and can be disabled.
+The settings panel uses arrows to navigate and change values, **Enter** to edit text, **Tab** to preview and **Ctrl+S** to save. **Ctrl+R**, then **Y**, previews factory defaults. **Esc** cancels the edit. Main scene and internal variant timers are independent. Each scene remembers its internal position during a session. Showcase waits for a full internal sequence before advancing. Explicit `--style` and `--object` selections hold their variants while those scenes are active.
 
-## Audio and optional information
+The six flagship palettes are **Acid, Mocha Dark, Matrix, Ember, Glacier, and Mono**. Switch on **Extended palettes** in Settings to include all previous palettes in the carousel. Existing selections and command-line identifiers continue to work. Mocha Dark uses Catppuccin Mocha accents on NULL's custom dark background. [Official palette](https://catppuccin.com/palette/) · [License notice](docs/licenses/catppuccin.txt)
 
-Run `null doctor` to check CAVA and the capture method. On macOS 14.2 or later, grant the terminal **System Audio Recording Only**, then press **Ctrl+A** in NULL’s settings to try the Core Audio tap. Save the setup with **Ctrl+S**. For a one-session test, use `null spectrum --audio-setup`. On Linux, NULL uses a PipeWire or PulseAudio playback monitor. On Windows, it uses WASAPI playback loopback through CAVA. [Audio setup and verification](docs/audio.md)
+## Audio and information
 
-Clock, date, battery, weather, HUD and completed-draw rate have independent switches. Clock options include a large or compact face, 12- or 24-hour time and optional seconds. Identity and information have separate placement settings. The battery line is available on supported macOS, Linux and Windows devices.
+On macOS, grant your terminal **System Audio Recording Only**, then use **Ctrl+A** in NULL's settings to try CAVA's Core Audio tap. Use **Ctrl+S** to keep the setup or `null spectrum --audio-setup` for one session. Linux and Windows use the existing playback backends. [Audio setup and validation](docs/audio.md)
 
-Weather starts after you save **Show weather** with a city or coordinates. NULL sends only the manual location to Open-Meteo, uses the installed `curl` command with strict time limits, and refreshes about every 45 minutes. It reuses cached readings and marks stale results. The public endpoint is for non-commercial use. [Open-Meteo weather data](https://open-meteo.com/) · [Open-Meteo terms](https://open-meteo.com/en/terms)
+Clock, date, battery, weather, HUD, and draw-rate information are independently optional. Choose Compact, Large, Flip, Analog, Retro Digital, or Outline with scene-aware or manual placement, 12- or 24-hour time, and optional seconds. Weather starts after explicitly saving a location and the weather preference. Results are cached and refreshed about every 45 minutes. [Open-Meteo terms](https://open-meteo.com/en/terms)
 
-## Configuration
+## Configuration and testing
 
-Settings are stored as TOML. Use `null doctor` for the current path, or set `NULL_CONFIG` for a separate profile. Command-line overrides apply only to the session. Updates keep existing explicit values, and saving over malformed TOML first preserves a backup.
+Use `null doctor` to find the settings file. `NULL_CONFIG` selects a separate file. Command-line choices apply to the current session. Updates preserve existing explicit settings.
 
 ```toml
 scene = "identity"
 theme = "acid"
-fps = "smooth"            # smooth, balanced, eco, adaptive
-intensity = 55
+extended_palettes = false
+fps = "smooth"
 cycle = true
 cycle_seconds = 30
-mouse = true
+variant_cycle = true
+variant_seconds = 10
+showcase = false
 audio = true
-audio_setup = false      # configure once with Ctrl+A in settings on macOS
-spectrum = "mirror"
-spectrum_color = "global"
+mouse = true
 clock = false
+clock_style = "compact"
 weather = false
-battery = false
-hud = false
 show_fps = false
-
-[identity]
-text = "NULL"
-subtitle = ""
-secondary = ""
-layout = "auto"
-visible = true
-date = false
 ```
-
-## Performance and development
-
-All scenes honor 60 FPS, 30 FPS, 15 FPS and Adaptive. The renderer sends complete changed-frame transactions and skips unchanged states. The optional draw-rate HUD measures completed terminal draws. Display presentation is controlled by the emulator. Use `--ascii` for basic color and glyphs or `NO_COLOR` for uncolored output. [Four-grid measurements and known limitations](docs/performance.md)
 
 ```sh
 cargo fmt --all --check
@@ -109,6 +94,6 @@ cargo build --release --locked
 python3 scripts/terminal_check.py
 ```
 
-The terminal checks and packaging scripts use Python 3.11 or later. GitHub Actions define native jobs for Apple Silicon and Intel macOS, GNU/Linux on x86-64 and ARM64, and Windows x86-64.
+Terminal.app measurements distinguish scene generation, completed terminal draws, and physical presentation. The optional draw-rate HUD measures completed writes. [Performance and known limits](docs/performance.md)
 
-Identity takes visual cues from the portfolio boot sequence and uses Space Grotesk glyph masks under the SIL Open Font License. The original eight themes remain available alongside Catppuccin Mocha, Macchiato, Frappé and Latte. [Portfolio](https://naitikjoshi.com.np/) · [Space Grotesk notice](docs/licenses/space-grotesk.txt) · [Official Catppuccin palette](https://catppuccin.com/palette/) · [Catppuccin notice](docs/licenses/catppuccin.txt) · [MIT license](LICENSE)
+Identity draws on the portfolio's timed reveal and uses Space Grotesk glyph masks. [Portfolio](https://naitikjoshi.com.np/) · [Font notice](docs/licenses/space-grotesk.txt) · [MIT license](LICENSE)

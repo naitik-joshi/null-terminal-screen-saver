@@ -1,0 +1,93 @@
+{
+  "cava_path": "/opt/homebrew/bin/cava",
+  "idle": {
+    "emulator_cpu": 0.927,
+    "emulator_rss_mib": 86.719,
+    "windowserver_cpu": 18.044,
+    "windowserver_rss_mib": 76.281,
+    "columns": 211,
+    "rows": 49,
+    "gpu_samples_pct": [
+      36,
+      3,
+      3,
+      1
+    ]
+  },
+  "cases": [
+    {
+      "frames": 842,
+      "skipped": 0,
+      "coalesced": 0,
+      "writes": 842,
+      "slices": 0,
+      "bytes": 1017761,
+      "stalls": 14,
+      "fps": 60.0,
+      "completed_fps": 60.071,
+      "p95_ms": 16.6,
+      "mean_work_ms": 0.0239,
+      "scene": "rain",
+      "requested_fps": 60,
+      "columns": 211,
+      "rows": 49,
+      "audio": false,
+      "measured_seconds": 14.006,
+      "pty_bytes": 1016680,
+      "pty_kib_s": 70.89,
+      "first_frame_ms": 12.7,
+      "emulator_cpu": 31.63,
+      "emulator_rss_mib": 82.688,
+      "windowserver_cpu": 14.137,
+      "windowserver_rss_mib": 62.766,
+      "app_cpu": 0.571,
+      "app_rss_mib": 5.188,
+      "gpu_samples_pct": [
+        17,
+        10,
+        10,
+        11
+      ],
+      "build": "current",
+      "emulator_increment_pp": 30.703,
+      "windowserver_increment_pp": -3.907
+    },
+    {
+      "frames": 842,
+      "skipped": 0,
+      "coalesced": 182,
+      "writes": 660,
+      "slices": 0,
+      "bytes": 5809536,
+      "stalls": 621,
+      "fps": 59.996,
+      "completed_fps": 47.083,
+      "p95_ms": 17.0,
+      "mean_work_ms": 0.0738,
+      "scene": "inferno",
+      "requested_fps": 60,
+      "columns": 211,
+      "rows": 49,
+      "audio": false,
+      "measured_seconds": 14.008,
+      "pty_bytes": 5808512,
+      "pty_kib_s": 404.932,
+      "first_frame_ms": 6.41,
+      "emulator_cpu": 37.906,
+      "emulator_rss_mib": 96.406,
+      "windowserver_cpu": 15.134,
+      "windowserver_rss_mib": 68.234,
+      "app_cpu": 1.428,
+      "app_rss_mib": 5.281,
+      "gpu_samples_pct": [
+        10,
+        10,
+        10,
+        10
+      ],
+      "build": "current",
+      "emulator_increment_pp": 36.979,
+      "windowserver_increment_pp": -2.91
+    }
+  ]
+}
