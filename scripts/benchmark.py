@@ -132,6 +132,8 @@ def sample(binary, work, scene, fps, size, audio, args):
     if args.indexed:
         env.pop("COLORTERM", None)
     flags = [scene, "--fps", str(fps)]
+    if args.theme and scene in SCENES:
+        flags += ["--theme", args.theme]
     if not audio:
         flags.append("--no-audio")
     if scene == "cacafire":
@@ -279,6 +281,7 @@ def main():
     parser.add_argument("--gpu", action="store_true", help="sample readable macOS GPU counters")
     parser.add_argument("--indexed", action="store_true", help="compare with 256-color escape sequences")
     parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--theme", help="use the same palette for each NULL run")
     parser.add_argument("--wide", action="store_true", help="include a 180×54 headless grid")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
@@ -300,7 +303,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="null-benchmark-") as folder:
         work = Path(folder)
-        (work / "config.toml").write_text("cycle = false\n" + ("audio_setup = true\n" if args.audio else ""))
+        (work / "config.toml").write_text("cycle = false\nvariant_cycle = false\n" + ("audio_setup = true\n" if args.audio else ""))
         baseline = idle(args, grids[0]) if args.visible else {}
         rows = []
         for label, binary in [("before", args.before), ("current", args.binary)]:

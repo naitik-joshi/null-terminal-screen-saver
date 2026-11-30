@@ -160,6 +160,9 @@ pub struct Config {
     pub intensity: u8,
     pub cycle: bool,
     pub cycle_seconds: u16,
+    pub variant_cycle: bool,
+    pub variant_seconds: u16,
+    pub showcase: bool,
     pub shuffle: bool,
     pub hud: bool,
     pub show_fps: bool,
@@ -197,6 +200,9 @@ impl Default for Config {
             intensity: 55,
             cycle: true,
             cycle_seconds: 30,
+            variant_cycle: true,
+            variant_seconds: 10,
+            showcase: false,
             shuffle: false,
             hud: false,
             show_fps: false,
@@ -244,6 +250,7 @@ impl Config {
         self.sensitivity = self.sensitivity.clamp(25, 250);
         self.intensity = self.intensity.min(100);
         self.cycle_seconds = self.cycle_seconds.clamp(5, 3600);
+        self.variant_seconds = self.variant_seconds.clamp(2, 600);
         self
     }
 }
@@ -394,6 +401,16 @@ pub enum Launch {
 impl Cli {
     pub fn has_scene(&self) -> bool {
         self.command.is_some() && !matches!(self.command, Some(Launch::Doctor))
+    }
+
+    pub fn variant_locked(&self, scene: Mode) -> bool {
+        match scene {
+            Mode::Dimension => self
+                .object
+                .is_some_and(|object| object != DimensionObject::Auto),
+            Mode::Spectrum => self.style.is_some(),
+            _ => false,
+        }
     }
 
     pub fn apply(&self, mut config: Config) -> Config {

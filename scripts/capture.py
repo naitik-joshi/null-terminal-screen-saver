@@ -39,7 +39,7 @@ def screen_from(binary, scene, dimensions, seconds, palette=None, recording=None
     with tempfile.TemporaryDirectory(prefix="null-capture-") as directory:
         folder = Path(directory)
         config = folder / "config.toml"
-        config.write_text("cycle = false\n")
+        config.write_text("cycle = false\nvariant_cycle = false\n")
         env = dict(color, NULL_CONFIG=str(config))
         if fixture:
             cava = folder / "cava"

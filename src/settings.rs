@@ -29,6 +29,9 @@ enum Field {
     Dimension,
     Cycle,
     Interval,
+    VariantCycle,
+    VariantInterval,
+    Showcase,
     Shuffle,
     Hud,
     Clock,
@@ -48,7 +51,7 @@ enum Field {
     Restore,
 }
 
-const FIELDS: [Field; 35] = [
+const FIELDS: &[Field] = &[
     Field::Scene,
     Field::Theme,
     Field::Title,
@@ -59,6 +62,9 @@ const FIELDS: [Field; 35] = [
     Field::Intensity,
     Field::Cycle,
     Field::Interval,
+    Field::VariantCycle,
+    Field::VariantInterval,
+    Field::Showcase,
     Field::Shuffle,
     Field::Spectrum,
     Field::SpectrumColor,
@@ -97,6 +103,9 @@ impl Field {
             | Self::Dimension
             | Self::Cycle
             | Self::Interval
+            | Self::VariantCycle
+            | Self::VariantInterval
+            | Self::Showcase
             | Self::Shuffle => "Animations",
             Self::Theme
             | Self::Title
@@ -142,7 +151,10 @@ impl Field {
             Self::SpectrumPalette => "Spectrum accents",
             Self::Dimension => "Dimension object",
             Self::Cycle => "Cycle scenes",
-            Self::Interval => "Cycle interval",
+            Self::Interval => "Scene interval",
+            Self::VariantCycle => "Cycle variants",
+            Self::VariantInterval => "Variant interval",
+            Self::Showcase => "Showcase all variants",
             Self::Shuffle => "Random startup",
             Self::Hud => "Show HUD",
             Self::Clock => "Show clock",
@@ -191,6 +203,11 @@ impl Field {
             Self::Interval => {
                 config.cycle_seconds = adjust(i32::from(config.cycle_seconds), 5, 5, 3600) as u16
             }
+            Self::VariantCycle => config.variant_cycle = !config.variant_cycle,
+            Self::VariantInterval => {
+                config.variant_seconds = adjust(i32::from(config.variant_seconds), 2, 2, 600) as u16
+            }
+            Self::Showcase => config.showcase = !config.showcase,
             Self::Shuffle => config.shuffle = !config.shuffle,
             Self::Hud => config.hud = !config.hud,
             Self::Weather => config.weather = !config.weather,
@@ -258,6 +275,11 @@ impl Field {
             Self::Interval => {
                 let _ = write!(out, "{} s", config.cycle_seconds);
             }
+            Self::VariantCycle => out.push_str(on(config.variant_cycle)),
+            Self::VariantInterval => {
+                let _ = write!(out, "{} s", config.variant_seconds);
+            }
+            Self::Showcase => out.push_str(on(config.showcase)),
             Self::Shuffle => out.push_str(on(config.shuffle)),
             Self::Hud => out.push_str(on(config.hud)),
             Self::Clock => out.push_str(on(config.clock)),
@@ -381,6 +403,9 @@ impl Settings {
             dimension,
             cycle,
             cycle_seconds,
+            variant_cycle,
+            variant_seconds,
+            showcase,
             shuffle,
             hud,
             show_fps,
@@ -634,6 +659,8 @@ impl Settings {
                 "Enter Accept text  /  Esc Undo text"
             } else if matches!(FIELDS[self.cursor], Field::Weather | Field::WeatherLocation) {
                 "Ctrl+S enables Open-Meteo requests for this location"
+            } else if matches!(FIELDS[self.cursor], Field::Spectrum | Field::Dimension) {
+                "In the scene, V next variant / Shift+V previous"
             } else if matches!(FIELDS[self.cursor], Field::Audio) {
                 "Ctrl+A Try system audio / Ctrl+S keep setup"
             } else {

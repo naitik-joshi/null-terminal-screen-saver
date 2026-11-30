@@ -63,7 +63,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut pointer_at = Instant::now();
     let mut time = 0.0;
     let mut transition = 1.0_f32;
-    let mut since_scene = 0.0;
+    let mut cycling = crate::cycle::Cycle::default();
     let mut paused = false;
     let mut help = false;
     let mut settings = cli.settings.then(|| {
@@ -150,13 +150,11 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 if time >= 32_768.0 {
                     time = 0.0;
                 }
-                if config.cycle && settings.is_none() {
-                    since_scene += dt;
-                    if since_scene >= f32::from(config.cycle_seconds) {
+                if settings.is_none() {
+                    let locked = cli.variant_locked(config.scene);
+                    if cycling.tick(&mut config, elapsed.min(0.5), locked) {
                         outgoing.copy_from(&frame);
                         transition = 0.0;
-                        config.scene = step(config.scene, 1);
-                        since_scene = 0.0;
                     }
                 }
             }
@@ -364,11 +362,16 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                                 "System audio off"
                             });
                         }
-                        KeyCode::Char('v') if config.scene == Mode::Spectrum => {
-                            config.spectrum = step(config.spectrum, 1);
-                        }
-                        KeyCode::Char('v') if config.scene == Mode::Dimension => {
-                            config.dimension = step(config.dimension, 1);
+                        KeyCode::Char('v') => {
+                            let previous = key.modifiers.contains(KeyModifiers::SHIFT)
+                                || key.code == KeyCode::Char('V');
+                            if let Some(name) =
+                                cycling.manual(&mut config, if previous { -1 } else { 1 })
+                            {
+                                outgoing.copy_from(&frame);
+                                transition = 0.0;
+                                notice.set(name);
+                            }
                         }
                         KeyCode::Char('r') => {
                             config.scene =
@@ -402,7 +405,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 }
 
                 if old.scene != config.scene {
-                    since_scene = 0.0;
+                    cycling.enter();
                     if paused
                         || settings.is_some()
                         || old.theme != config.theme
@@ -628,7 +631,7 @@ fn draw_help(frame: &mut Frame, ascii: bool) {
         "R  Random      T  Identity",
         "H  HUD         F  Frame rate",
         "S  Settings    Space Pause",
-        "V  Object or Spectrum style",
+        "V / Shift+V    Next / previous variant",
         "Esc            Close help",
         "Q / Ctrl+C     Quit",
     ];

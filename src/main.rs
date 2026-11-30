@@ -1,6 +1,7 @@
 mod app;
 mod audio;
 mod config;
+mod cycle;
 mod identity;
 mod information;
 mod metrics;

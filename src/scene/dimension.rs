@@ -55,7 +55,7 @@ impl Dimension {
 
         let phase = self.age % 12.0;
         let index = match ctx.config.dimension {
-            DimensionObject::Auto => (self.age / 12.0) as usize % 3,
+            DimensionObject::Auto => 0,
             DimensionObject::Torus => 0,
             DimensionObject::Sphere => 1,
             DimensionObject::Cube => 2,
@@ -167,19 +167,41 @@ impl Dimension {
             }
         }
         if detailed {
+            for row in self.colors.chunks_exact_mut(f.w as usize) {
+                for x in 1..row.len().saturating_sub(1) {
+                    if row[x] == INK && close_tones(row[x - 1], row[x + 1]) {
+                        row[x] = row[x - 1];
+                    }
+                }
+            }
             for row in 0..f.h {
                 let top = (row * 2 * f.w) as usize;
                 let bottom = top + f.w as usize;
                 for x in 0..f.w as usize {
                     let upper = self.colors[top + x];
                     let lower = self.colors[bottom + x];
-                    if upper != INK || lower != INK {
+                    if close_tones(upper, lower) {
+                        f.put(x as i32, row, '█', upper);
+                    } else if upper != INK && lower != INK {
+                        // Reduce narrow single-cell seams inside the surface while
+                        // retaining sub-cell detail at the lit limb and silhouette.
+                        let (hi, lo) = (upper.max(lower), upper.min(lower));
+                        if (hi - 1) / 12 == (lo - 1) / 12 {
+                            f.put(x as i32, row, '█', lo.midpoint(hi));
+                        } else {
+                            f.halves(x as i32, row, upper, lower);
+                        }
+                    } else if upper != INK || lower != INK {
                         f.halves(x as i32, row, upper, lower);
                     }
                 }
             }
         }
     }
+}
+
+fn close_tones(a: u8, b: u8) -> bool {
+    a != INK && b != INK && (a - 1) / 12 == (b - 1) / 12 && a.abs_diff(b) <= 2
 }
 
 fn geometry(segments: usize) -> (Vec<Surface>, Vec<Surface>, Vec<Surface>) {
