@@ -184,7 +184,7 @@ while True:
 
     doctor = subprocess.check_output([binary, "doctor"], env=fixture_env, text=True)
     assert "1.0.0" in doctor, doctor
-    with Session(binary, ["spectrum"], fixture_env) as app:
+    with Session(binary, ["spectrum", "--audio-setup"], fixture_env) as app:
         app.until(b"SYSTEM OUTPUT")
         app.until(b"AMBIENT MOTION")
         app.send(b"a")

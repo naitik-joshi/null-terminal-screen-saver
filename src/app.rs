@@ -210,7 +210,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 draw_help(&mut frame, config.ascii);
             }
             if let Some(panel) = &mut settings {
-                panel.draw(&mut frame, &config);
+                panel.draw(&mut frame, &config, audio_status);
             }
             queued = true;
             if scheduled {
@@ -281,6 +281,11 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 if let Some(panel) = &mut settings {
                     match panel.key(&mut config, key) {
                         SettingsAction::Continue => {}
+                        SettingsAction::RetryAudio => {
+                            capture.retry(&config);
+                            panel.message =
+                                Some("Audio setup / retry. Ctrl+S to keep this preference".into());
+                        }
                         SettingsAction::Cancel => {
                             config = settings.take().expect("settings panel").cancel();
                             notice.set("Settings cancelled");

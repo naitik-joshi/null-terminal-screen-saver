@@ -109,6 +109,7 @@ pub struct Config {
     pub theme: Palette,
     pub fps: FrameRate,
     pub audio: bool,
+    pub audio_setup: bool,
     pub sensitivity: u8,
     pub audio_input: AudioInput,
     pub loopback_device: String,
@@ -132,6 +133,7 @@ impl Default for Config {
             theme: Palette::Acid,
             fps: FrameRate::Smooth,
             audio: true,
+            audio_setup: false,
             sensitivity: 100,
             audio_input: AudioInput::Auto,
             loopback_device: String::new(),
@@ -280,6 +282,9 @@ pub struct Cli {
     /// Run without starting the audio backend.
     #[arg(long, global = true)]
     no_audio: bool,
+    /// Explicitly try system audio for this launch after granting macOS permission.
+    #[arg(long, global = true, conflicts_with = "no_audio")]
+    audio_setup: bool,
     /// Open the settings panel at startup.
     #[arg(long, global = true)]
     pub settings: bool,
@@ -322,6 +327,10 @@ impl Cli {
             config.theme = theme;
         }
         config.audio &= !self.no_audio;
+        if self.audio_setup {
+            config.audio = true;
+            config.audio_setup = true;
+        }
         config.ascii |= self.ascii;
         if self.eco {
             config.fps = FrameRate::Eco;

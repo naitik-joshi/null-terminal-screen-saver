@@ -132,6 +132,10 @@ enum Status {
     Starting,
     Waiting,
     Missing,
+    Setup,
+    Permission,
+    Unsupported,
+    Disconnected,
     Failed,
 }
 
@@ -177,6 +181,7 @@ fn read_frames(mut pipe: impl Read, mut on_frame: impl FnMut(Signal)) {
 struct Capture {
     input: AudioInput,
     device: String,
+    setup: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -189,6 +194,7 @@ impl Capture {
     fn from(config: &Config) -> Option<Self> {
         config.audio.then(|| Self {
             input: config.audio_input,
+            setup: config.audio_setup,
             device: if config.audio_input == AudioInput::Loopback {
                 config.loopback_device.clone()
             } else {
@@ -244,7 +250,13 @@ fn valid_device(name: &str) -> bool {
 
 fn cava_path() -> Option<PathBuf> {
     let name = if cfg!(windows) { "cava.exe" } else { "cava" };
-    env::split_paths(&env::var_os("PATH")?)
+    let env_path = env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<_> = env::split_paths(&env_path).collect();
+    if cfg!(target_os = "macos") {
+        paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
+    paths
+        .into_iter()
         .map(|dir| dir.join(name))
         .find_map(|path| {
             let metadata = path.metadata().ok()?;
@@ -258,7 +270,6 @@ fn cava_path() -> Option<PathBuf> {
                     return None;
                 }
             }
-            // Preserve symlink identity while making the command independent of our working directory.
             if path.is_absolute() {
                 Some(path)
             } else {
@@ -335,6 +346,7 @@ fn cava_config(source: Source<'_>) -> String {
 struct Backend {
     child: Child,
     reader: Option<JoinHandle<()>>,
+    errors: Option<JoinHandle<String>>,
     _home: tempfile::TempDir,
     started: Instant,
 }
@@ -350,13 +362,21 @@ impl Backend {
             .arg(config)
             .env("XDG_CONFIG_HOME", home.path())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
         let mut backend = Self {
             child,
             reader: None,
+            errors: None,
             _home: home,
             started: Instant::now(),
         };
+        let errors = backend.child.stderr.take().expect("piped stderr");
+        backend.errors = Some(
+            thread::Builder::new()
+                .name("cava-stderr".into())
+                .spawn(move || read_diagnostic(errors))?,
+        );
         let pipe = backend.child.stdout.take().expect("piped stdout");
         backend.reader = Some(
             thread::Builder::new()
@@ -372,6 +392,15 @@ impl Backend {
                 })?,
         );
         Ok(backend)
+    }
+
+    fn stop_with_reason(mut self, had_data: bool) -> Status {
+        let reader = self.errors.take();
+        drop(self);
+        let detail = reader
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or_default();
+        classify_error(&detail, had_data)
     }
 
     fn failed(&mut self, updated: Option<Instant>) -> bool {
@@ -400,6 +429,48 @@ impl Drop for Backend {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
+        if let Some(errors) = self.errors.take() {
+            let _ = errors.join();
+        }
+    }
+}
+
+fn read_diagnostic(mut pipe: impl Read) -> String {
+    let mut buffer = [0; 512];
+    let mut head = Vec::with_capacity(2048);
+    loop {
+        match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => head.extend_from_slice(&buffer[..n.min(2048 - head.len())]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+fn classify_error(detail: &str, had_data: bool) -> Status {
+    let detail = detail.to_ascii_lowercase();
+    if ["permission", "not permitted", "access denied"]
+        .iter()
+        .any(|word| detail.contains(word))
+    {
+        Status::Permission
+    } else if [
+        "not supported",
+        "not compiled",
+        "requires macos",
+        "unsupported",
+        "not an available input",
+    ]
+    .iter()
+    .any(|word| detail.contains(word))
+    {
+        Status::Unsupported
+    } else if had_data {
+        Status::Disconnected
+    } else {
+        Status::Failed
     }
 }
 
@@ -439,6 +510,11 @@ impl Audio {
         } else {
             self.last.status = Status::Failed;
         }
+    }
+
+    pub fn retry(&mut self, config: &Config) {
+        self.wanted = None;
+        self.configure(config, true);
     }
 
     pub fn sample(&mut self, dt: f32, sensitivity: u8) -> (Signal, &'static str) {
@@ -482,7 +558,11 @@ impl Audio {
                 Status::Off | Status::Starting => "AUDIO STARTING",
                 Status::Waiting => "AMBIENT / LISTENING",
                 Status::Missing => "AMBIENT / NO CAVA",
-                Status::Failed => "AMBIENT / AUDIO UNAVAILABLE",
+                Status::Setup => "AUDIO SETUP / Ctrl+A IN SETTINGS",
+                Status::Permission => "AUDIO PERMISSION REQUIRED",
+                Status::Unsupported => "AUDIO BACKEND UNSUPPORTED",
+                Status::Disconnected => "AUDIO DISCONNECTED",
+                Status::Failed => "AUDIO BACKEND FAILED",
             }
         };
         (self.displayed, status)
@@ -505,6 +585,7 @@ fn manage(link: &Link) {
     let mut path = None;
     let mut modern_build = false;
     let mut attempt = 0;
+    let mut failure = Status::Failed;
     loop {
         if link.stop.load(Ordering::Relaxed) {
             break;
@@ -514,12 +595,22 @@ fn manage(link: &Link) {
             backend.take();
             capture = request;
             attempt = 0;
+            failure = Status::Failed;
             path = None;
             if capture.is_some() {
                 *link.sample.lock().unwrap() = Sample {
                     status: Status::Starting,
                     ..Sample::default()
                 };
+                if cfg!(target_os = "macos")
+                    && capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.input == AudioInput::Auto && !capture.setup)
+                {
+                    link.sample.lock().unwrap().status = Status::Setup;
+                    thread::park();
+                    continue;
+                }
                 path = cava_path();
                 if let Some(p) = &path {
                     let installed = version(p, || {
@@ -543,14 +634,21 @@ fn manage(link: &Link) {
                 .as_mut()
                 .is_some_and(|backend| backend.failed(updated))
             {
-                backend.take();
+                failure = backend
+                    .take()
+                    .expect("running backend")
+                    .stop_with_reason(updated.is_some());
             }
             if backend.is_none() {
                 *link.sample.lock().unwrap() = Sample {
                     status: Status::Starting,
                     ..Sample::default()
                 };
-                for source in capture.sources(modern_build).into_iter().skip(attempt) {
+                let sources = capture.sources(modern_build);
+                if sources.is_empty() {
+                    failure = Status::Unsupported;
+                }
+                for source in sources.into_iter().skip(attempt) {
                     attempt += 1;
                     if let Ok(child) = Backend::start(path, source, Arc::clone(&link.sample)) {
                         backend = Some(child);
@@ -558,7 +656,7 @@ fn manage(link: &Link) {
                     }
                 }
                 if backend.is_none() {
-                    link.sample.lock().unwrap().status = Status::Failed;
+                    link.sample.lock().unwrap().status = failure;
                 }
             }
         }
@@ -579,7 +677,7 @@ pub fn doctor(config: &Config) {
     match (&installed, &version) {
         (Some(path), Some(version)) => println!("CAVA      {version} ({})", path.display()),
         (Some(path), None) => println!("CAVA      found, version unavailable ({})", path.display()),
-        (None, _) => println!("CAVA      missing from PATH"),
+        (None, _) => println!("CAVA      missing from PATH and standard Homebrew locations"),
     }
     let supported = match env::consts::OS {
         "macos" => {
@@ -599,10 +697,17 @@ pub fn doctor(config: &Config) {
                 .iter()
                 .map(|source| format!("{}/{}", source.method, source.source))
                 .collect();
-            println!(
-                "Audio     {} (live capture checked when a scene starts)",
-                configured.join(" or ")
-            );
+            println!("Audio     {}", configured.join(" or "));
+            if cfg!(target_os = "macos") && capture.input == AudioInput::Auto {
+                println!(
+                    "Setup     {}",
+                    if capture.setup {
+                        "enabled; check live status in Settings"
+                    } else {
+                        "enable System Audio Recording Only, then press Ctrl+A in Settings and save"
+                    }
+                );
+            }
         }
     } else {
         println!("Audio     disabled");
@@ -622,6 +727,20 @@ mod tests {
         assert!(parse_frame(b"1;2;").is_none());
         assert!(parse_frame(format!("{}2;", frame.trim_end()).as_bytes()).is_none());
         assert!(parse_frame(format!("{}1001;", "0;".repeat(BANDS - 1)).as_bytes()).is_none());
+    }
+
+    #[test]
+    fn backend_diagnostics_distinguish_permission_support_and_disconnect() {
+        let source = format!("ERROR: AudioTap permissions missing!\n{}", "x".repeat(4096));
+        let captured = read_diagnostic(source.as_bytes());
+        assert_eq!(captured.len(), 2048);
+        assert_eq!(classify_error(&captured, false), Status::Permission);
+        assert_eq!(
+            classify_error("requires macOS 14.2", false),
+            Status::Unsupported
+        );
+        assert_eq!(classify_error("stream ended", true), Status::Disconnected);
+        assert_eq!(classify_error("stream ended", false), Status::Failed);
     }
 
     #[test]

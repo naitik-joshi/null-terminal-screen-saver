@@ -9,7 +9,9 @@ NULL runs CAVA as an optional local subprocess. It supplies its own temporary co
 | Linux | PipeWire sink monitor or PulseAudio default sink monitor | Enable the corresponding input in the installed CAVA build. NULL tries PipeWire with CAVA 1.0+ and then PulseAudio. Set `audio_input = "pulse"` to select the PulseAudio path explicitly. |
 | Windows | WASAPI default playback loopback | Put the console build of CAVA 1.0+ on PATH. Use Windows Terminal or another VT-compatible terminal. |
 
-Run `null doctor` to see the CAVA executable, version, configured capture method, and configuration path. Press **H** to show the live audio status. Press **A** to stop capture or retry it after changing permissions or restarting an audio service. Run `null --no-audio` to start in ambient mode.
+Run `null doctor` to check the binary path, version, capture source and setup state. On macOS, grant your terminal **System Audio Recording Only**, then press **Ctrl+A** in NULL's settings to try the tap. **Ctrl+S** saves this choice for subsequent launches. `null spectrum --audio-setup` retries for one session. An unconfigured install stays ambient. The CAVA 1.0.0 child itself may open System Settings if its permission has been revoked after setup. Grant access to the terminal that launches NULL and use the explicit retry after changing permission.
+
+The settings panel and optional HUD report setup required, unavailable CAVA, unsupported backend, permission errors, failure, waiting, live audio, or disconnection. NULL reads a bounded diagnostic from CAVA and does not retry an exhausted backend in a loop. Press **A** to toggle audio outside settings. Run `null --no-audio` to disable capture for a launch. CAVA is found on PATH and in standard Homebrew binary locations.
 
 ## Capture implementation
 
@@ -17,14 +19,12 @@ A subprocess fixture exercises the stdout pipe and verifies playback-state trans
 
 The Core Audio tap setup follows [CAVA 1.0.0's tap implementation](https://github.com/karlstav/cava/blob/1.0.0/input/coreaudio_tap.m) and [Apple's Core Audio tap documentation](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps). Output and capture defaults were checked against [CAVA's example config](https://github.com/karlstav/cava/blob/1.0.0/example_files/config), [raw output source](https://github.com/karlstav/cava/blob/1.0.0/output/raw.c), [PipeWire input](https://github.com/karlstav/cava/blob/1.0.0/input/pipewire.c), [PulseAudio input](https://github.com/karlstav/cava/blob/1.0.0/input/pulse.c), and [Windows input](https://github.com/karlstav/cava/blob/1.0.0/input/winscap.c).
 
-## Overhaul verification
+## Verification
 
-Homebrew CAVA 1.0.0 was installed on the Apple M4. Binary inspection confirmed that it links the Core Audio process-tap API and includes the compiled `input_coreaudio_tap` entry point.
-
-A hardware playback probe is pending approval for macOS System Audio Recording. The approval check blocked the command because starting the tap can request sensitive permission. The verified capture path remains limited to an offline test with a temporary FIFO and synthetic PCM. The installed CAVA returned valid 32-band frames, zero peaks during both silent intervals, and dominant bands 9 and 24 for 240 Hz and 2,400 Hz respectively. Band indexes start at zero.
+The user verified actual system playback in Terminal.app with Homebrew CAVA 1.0.0 and macOS System Audio Recording Only permission. A separate CLI-runner tap probe reported a permission error in its own launch context, before test playback started. Automated checks use the installed CAVA's FIFO input with generated PCM to validate the 32-band transport, and exercise synthetic audio and silence in NULL. No virtual driver is required for the Terminal.app setup.
 
 ```sh
 python3 scripts/cava_fifo.py
 ```
 
-The regression suite also compares each scene against an active synthetic band signal and exercises silence recovery and subprocess cleanup. [CPU measurements and test scope](performance.md)
+[CPU measurements and test scope](performance.md)

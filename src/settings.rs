@@ -180,6 +180,7 @@ pub enum SettingsAction {
     Continue,
     Save,
     Cancel,
+    RetryAudio,
 }
 
 struct Edit {
@@ -256,6 +257,7 @@ impl Settings {
             intensity,
             fps,
             audio,
+            audio_setup,
             sensitivity,
             spectrum,
             cycle,
@@ -336,6 +338,11 @@ impl Settings {
             return SettingsAction::Continue;
         }
 
+        if matches!(key.code, Char('a' | 'A')) && key.modifiers.contains(KeyModifiers::CONTROL) {
+            config.audio = true;
+            config.audio_setup = true;
+            return SettingsAction::RetryAudio;
+        }
         if key.code == Esc {
             return SettingsAction::Cancel;
         }
@@ -379,7 +386,7 @@ impl Settings {
         SettingsAction::Continue
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, config: &Config) {
+    pub fn draw(&mut self, frame: &mut Frame, config: &Config, audio_status: &str) {
         if self.preview {
             return;
         }
@@ -441,6 +448,10 @@ impl Settings {
             );
             self.scratch.clear();
             field.value(config, &mut self.scratch);
+            if matches!(field, Field::Audio) && config.audio {
+                self.scratch.push_str(" / ");
+                self.scratch.push_str(audio_status);
+            }
             if current && let Some(edit) = &self.edit {
                 self.scratch.insert(edit.cursor, '|');
                 let before = self.scratch[..edit.cursor].chars().count();
