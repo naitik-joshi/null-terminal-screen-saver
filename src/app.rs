@@ -76,6 +76,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut info = crate::information::Information::new(last, store.path.as_deref());
     let mut hud = String::with_capacity(96);
     let mut hud_key = None;
+    let mut draw_sample = (last, 0_u64, 0_u32);
     let mut pacing = Pacing::new(config.fps, last);
     let mut notice = Notice::new(last, store.warning.as_deref());
     let mut report = FrameReport::from_env();
@@ -165,10 +166,20 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             info.draw(&mut frame, &config);
             frame.transition(&outgoing, transition);
             transition = (transition + dt / TRANSITION_SECONDS).min(1.0);
+            let elapsed = now.saturating_duration_since(draw_sample.0);
+            if elapsed >= Duration::from_secs(1) {
+                let transferred = renderer.stats.completed - draw_sample.1;
+                draw_sample = (
+                    now,
+                    renderer.stats.completed,
+                    (transferred as f64 / elapsed.as_secs_f64()).round() as u32,
+                );
+            }
             if config.hud || config.show_fps || paused {
                 let label = config.scene.name();
                 let audio = if paused { "PAUSED" } else { audio_status };
-                let key = (label, pacing.measured, audio, config.hud, config.show_fps);
+                let draws = if paused { 0 } else { draw_sample.2 };
+                let key = (label, draws, audio, config.hud, config.show_fps);
                 if hud_key != Some(key) {
                     hud_key = Some(key);
                     hud.clear();
@@ -179,7 +190,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                         if !hud.is_empty() {
                             hud.push_str("  /  ");
                         }
-                        let _ = write!(hud, "{} FPS", pacing.measured);
+                        let _ = write!(hud, "{draws} draws/s");
                     }
                 }
                 frame.text(

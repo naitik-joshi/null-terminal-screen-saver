@@ -87,7 +87,7 @@ impl Hyperspace {
                 } else {
                     0
                 },
-                light: (0.08 + rng.unit() * 0.20) * (1.19 - r * 0.67),
+                light: (0.12 + rng.unit() * 0.25) * (1.19 - r * 0.67),
                 grain: rng.next(),
             });
         }
@@ -147,7 +147,7 @@ impl Hyperspace {
                 let t = index as f32 / circles as f32 * TAU;
                 let (sn, cs) = t.sin_cos();
                 let flow = (t * 2.0 - self.travel * 1.3).sin().max(0.0);
-                let near = 0.42 + sn * 0.35 + flow * 0.25;
+                let near = 0.48 + sn * 0.31 + flow * 0.25;
                 for layer in [1.63, 1.31, 1.0] {
                     let x = cs * radius * layer;
                     let y = sn * radius * layer * 0.31 - x * 0.13;
@@ -163,10 +163,7 @@ impl Hyperspace {
                         (cx + x).round() as i32,
                         (cy + y).round() as i32,
                         ch,
-                        shade(
-                            if rim { 2 } else { 1 },
-                            near * if rim { 0.82 } else { 0.29 },
-                        ),
+                        shade(if rim { 2 } else { 1 }, near * if rim { 1.0 } else { 0.43 }),
                     );
                 }
             }

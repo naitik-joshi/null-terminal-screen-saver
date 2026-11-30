@@ -465,6 +465,16 @@ mod tests {
     }
 
     #[test]
+    fn older_settings_keep_explicit_values_alongside_new_defaults() {
+        let config = parse(b"theme = 'purple'\ncycle = false\ncycle_seconds = 45\nclock = true\nmouse = false\n[identity]\nsubtitle = 'STATION 7'").unwrap();
+        assert_eq!(config.theme, Palette::Purple);
+        assert!(!config.cycle && config.clock && !config.mouse);
+        assert_eq!(config.cycle_seconds, 45);
+        assert_eq!(config.identity.subtitle, "STATION 7");
+        assert!(!config.weather && !config.show_fps);
+    }
+
+    #[test]
     fn save_preserves_malformed_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");

@@ -205,14 +205,40 @@ while True:
     doctor = subprocess.check_output([binary, "doctor"], env=fixture_env, text=True)
     assert "1.0.0" in doctor, doctor
     with Session(binary, ["spectrum", "--audio-setup"], fixture_env) as app:
-        app.until(b"SYSTEM OUTPUT")
-        app.until(b"AMBIENT MOTION")
+        # Differential rendering can preserve the existing "AUDIO " prefix.
+        app.until(b"LIVE")
+        app.until(b"LISTENING")
         app.send(b"a")
         app.until(lambda _: len(recorded()) == 1 and reaped(recorded()[0]))
         app.send(b"a")
         app.until(lambda _: len(recorded()) == 2)
         app.quit_with()
         assert reaped(recorded()[1])
+
+
+def check_weather(binary, env, work, config):
+    calls = work / "curl-calls"
+    curl = work / "curl"
+    curl.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$*" >> "$NULL_TEST_WEATHER"\n'
+        "printf '%s\\n' '{\"current\":{\"temperature_2m\":21,\"weather_code\":0}}'\n"
+    )
+    curl.chmod(0o700)
+    fixture_env = dict(env, PATH=f"{work}{os.pathsep}{env['PATH']}", NULL_TEST_WEATHER=str(calls))
+    for enabled in (False, True, True):
+        config.write_text(f'weather = {str(enabled).lower()}\nweather_location = "27.7, 85.3"\n')
+        with Session(binary, ["identity", "--ascii", "--no-audio"], fixture_env) as app:
+            app.until(ENTER)
+            if enabled:
+                app.until(b"21C  Clear")
+            else:
+                time.sleep(0.25)
+                assert not calls.exists()
+            app.quit_with()
+    assert len(calls.read_text().splitlines()) == 1
+    cache = tomllib.loads(config.with_suffix(".weather.toml").read_text())
+    assert cache["reading"]["temperature_2m"] == 21
 
 
 def main():
@@ -230,9 +256,10 @@ def main():
         check_fullscreen_backpressure(binary, env)
         check_settings(binary, env, config)
         check_audio(binary, env, work, config)
+        check_weather(binary, env, work, config)
         result = subprocess.run([binary, "--no-audio"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
         assert result.returncode != 0 and not result.stdout and b"interactive terminal" in result.stderr
-    print("Passed all six scenes, resize and fullscreen backpressure, Ctrl+C, SIGTERM, settings save/cancel/backup, audio state and cleanup, and non-interactive launch.")
+    print("Passed six scenes, fullscreen backpressure, signals, settings save/cancel/reset, audio state and cleanup, weather consent and cache, and non-interactive launch.")
 
 
 if __name__ == "__main__":

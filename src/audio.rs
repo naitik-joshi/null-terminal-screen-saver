@@ -61,7 +61,7 @@ fn approach(current: f32, target: f32, attack: f32, release: f32) -> f32 {
 impl Analysis {
     fn update(&mut self, raw: [f32; BANDS]) -> Signal {
         let peak = raw.into_iter().fold(0.0, f32::max);
-        let threshold = if self.live { 0.002 } else { 0.009 };
+        let threshold = if self.live { 0.002 } else { 0.006 };
         if peak > threshold {
             self.loud = self.loud.saturating_add(1);
             self.quiet = 0;
@@ -90,10 +90,11 @@ impl Analysis {
         self.signal.mids = mean(&self.signal.bands[8..21]);
         self.signal.treble = mean(&self.signal.bands[21..]);
         self.signal.energy = mean(&self.signal.bands);
-        let low = mean(&raw[..8]).sqrt();
-        self.fast = approach(self.fast, low, 0.55, 0.32);
-        self.slow = approach(self.slow, low, 0.072, 0.055);
-        let transient = ((self.fast - self.slow) * 3.6).clamp(0.0, 1.0);
+        let impulse =
+            (mean(&raw[..8]) * 0.62 + mean(&raw[8..21]) * 0.29 + mean(&raw[21..]) * 0.09).sqrt();
+        self.fast = approach(self.fast, impulse, 0.62, 0.32);
+        self.slow = approach(self.slow, impulse, 0.072, 0.055);
+        let transient = ((self.fast - self.slow) * 3.9 - 0.028).clamp(0.0, 1.0);
         self.signal.beat = (self.signal.beat * 0.76).max(if self.live { transient } else { 0.0 });
         self.signal.presence = approach(self.signal.presence, f32::from(self.live), 0.13, 0.095);
         self.signal
@@ -537,8 +538,9 @@ impl Audio {
             Signal::default()
         };
         let gain = f32::from(sensitivity) * 0.01;
-        let weight = 1.0 - (-dt * 20.0).exp();
-        let smooth = |from: f32, to: f32| from + (to - from) * weight;
+        let attack = 1.0 - (-dt * 27.0).exp();
+        let release = 1.0 - (-dt * 14.0).exp();
+        let smooth = |from: f32, to: f32| approach(from, to, attack, release);
         for (band, input) in self.displayed.bands.iter_mut().zip(target.bands) {
             *band = smooth(*band, (input * gain).min(1.0));
         }
@@ -741,6 +743,21 @@ mod tests {
         );
         assert_eq!(classify_error("stream ended", true), Status::Disconnected);
         assert_eq!(classify_error("stream ended", false), Status::Failed);
+    }
+
+    #[test]
+    fn quiet_and_midrange_audio_are_detected() {
+        let mut analysis = Analysis::default();
+        let mut raw = [0.0; BANDS];
+        raw[9] = 0.008;
+        for _ in 0..6 {
+            analysis.update(raw);
+        }
+        assert!(analysis.signal.presence > 0.25);
+        raw[8..21].fill(0.19);
+        let pulse = analysis.update(raw);
+        assert_eq!(pulse.bass, 0.0);
+        assert!(pulse.beat > 0.1);
     }
 
     #[test]
