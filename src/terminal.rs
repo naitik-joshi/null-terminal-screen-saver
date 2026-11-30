@@ -770,10 +770,14 @@ fn rendition(cell: Cell, state: (u8, u8), colors: &Colors) -> (char, (u8, u8)) {
             }
         }
         '█' if normal.0 != INK => {
+            // A full block covers its paper completely. Keep the active paper
+            // until the next glyph that actually exposes it.
+            let block = (normal.0, state.1);
             let solid = (state.0, normal.0);
-            if color_cost(colors, state, solid) + 1 < color_cost(colors, state, normal) + 3 {
+            if color_cost(colors, state, solid) + 1 < color_cost(colors, state, block) + 3 {
                 return (' ', solid);
             }
+            return ('█', block);
         }
         _ => {}
     }

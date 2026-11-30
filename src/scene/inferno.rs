@@ -5,12 +5,14 @@ use crate::{
 };
 
 const STEP: f32 = 1.0 / 36.0;
+const HEAT: [f32; 9] = [0.13, 0.21, 0.31, 0.44, 0.58, 0.71, 0.82, 0.91, 0.99];
 
 pub struct Inferno {
     heat: Vec<f32>,
     next: Vec<f32>,
     vents: Vec<f32>,
     tongues: Vec<f32>,
+    visible: Vec<[u8; 2]>,
     grid: (usize, usize),
     rng: Rng,
     remainder: f32,
@@ -23,6 +25,7 @@ impl Inferno {
             next: Vec::new(),
             vents: Vec::new(),
             tongues: Vec::new(),
+            visible: Vec::new(),
             grid: (0, 0),
             rng: Rng::new(seed),
             remainder: 0.0,
@@ -44,6 +47,8 @@ impl Inferno {
             self.next.resize(width * height, 0.0);
             self.vents.resize(width, 0.0);
             self.tongues.resize(width, 0.0);
+            self.visible.resize(canvas as usize * (height / 2), [0; 2]);
+            self.visible.fill([0; 2]);
             for warm in (1..=(height + 5)).rev() {
                 self.step(
                     ctx.time - warm as f32 * STEP,
@@ -64,22 +69,28 @@ impl Inferno {
             self.remainder -= STEP;
         }
 
+        self.visible.resize(canvas as usize * (height / 2), [0; 2]);
         let mix = (self.remainder / STEP).clamp(0.0, 1.0);
         let temperature = |rise: usize, column: usize| {
             let i = rise * width + column;
             self.next[i] + (self.heat[i] - self.next[i]) * mix
         };
-        let shade_fire = |value: f32| match value {
-            ..0.13 => INK,
-            ..0.21 => shade(2, 0.29),
-            ..0.31 => shade(2, 0.47),
-            ..0.44 => shade(2, 0.65),
-            ..0.58 => shade(1, 0.64),
-            ..0.71 => shade(0, 0.76),
-            ..0.82 => shade(0, 0.92),
-            ..0.91 => shade(3, 0.91),
-            ..0.99 => shade(3, 1.0),
-            _ => shade(4, 0.93),
+        let inks = [
+            INK,
+            shade(2, 0.29),
+            shade(2, 0.47),
+            shade(2, 0.65),
+            shade(1, 0.64),
+            shade(0, 0.76),
+            shade(0, 0.92),
+            shade(3, 0.91),
+            shade(3, 1.0),
+            shade(4, 0.93),
+        ];
+        let low_ramp = if ctx.config.ascii {
+            ['.', ':', '+', 'x', 'O', '#', '@']
+        } else {
+            ['·', '·', ':', '░', '▒', '▓', '█']
         };
         for rise in 0..(height / 2).min(base as usize + 1) {
             let row = base - rise as i32;
@@ -100,20 +111,27 @@ impl Inferno {
                     if x >= canvas {
                         continue;
                     }
-                    let hottest = upper.max(lower);
-                    if hottest < 0.13 {
+                    let tile = &mut self.visible[rise * canvas as usize + x as usize];
+                    let near = pointer.is_some_and(|(mx, my)| {
+                        x.abs_diff(mx) + (rise as i32 * 2).abs_diff(my) < 15
+                    });
+                    let settle = if near { 0.012 } else { 0.031 };
+                    tile[0] = heat_band(upper, tile[0], settle);
+                    tile[1] = heat_band(lower, tile[1], settle);
+                    let hot = tile[0].max(tile[1]);
+                    if hot == 0 {
                         continue;
                     }
-                    if ctx.config.ascii || hottest < 0.37 {
-                        let ramp = if ctx.config.ascii {
-                            ['.', ':', '+', 'x', 'O', '#', '@']
-                        } else {
-                            ['·', '·', ':', '░', '▒', '▓', '█']
-                        };
-                        let index = ((hottest - 0.13) * 7.8).clamp(0.0, 6.0) as usize;
-                        f.put(left + x, row, ramp[index], shade_fire(hottest));
+                    if ctx.config.ascii || hot <= 3 {
+                        let glyph = low_ramp[usize::from(hot.saturating_sub(1)).min(6)];
+                        f.put(left + x, row, glyph, inks[hot as usize]);
                     } else {
-                        f.halves(left + x, row, shade_fire(upper), shade_fire(lower));
+                        f.halves(
+                            left + x,
+                            row,
+                            inks[tile[0] as usize],
+                            inks[tile[1] as usize],
+                        );
                     }
                 }
             }
@@ -198,5 +216,32 @@ impl Inferno {
             }
         }
         std::mem::swap(&mut self.heat, &mut self.next);
+    }
+}
+
+fn heat_band(value: f32, previous: u8, settle: f32) -> u8 {
+    let previous = previous as usize;
+    let guard = |index| if index < 2 { settle * 0.43 } else { settle };
+    let mut band = previous;
+    while band < HEAT.len() && value >= HEAT[band] + guard(band) {
+        band += 1;
+    }
+    while band > 0 && value < HEAT[band - 1] - guard(band - 1) {
+        band -= 1;
+    }
+    band as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_heat_changes_keep_the_previous_visible_color() {
+        assert_eq!(heat_band(0.45, 3, 0.031), 3);
+        assert_eq!(heat_band(0.43, 4, 0.031), 4);
+        assert_eq!(heat_band(0.49, 3, 0.031), 4);
+        assert_eq!(heat_band(0.40, 4, 0.031), 3);
+        assert_eq!(heat_band(0.0, 9, 0.031), 0);
     }
 }

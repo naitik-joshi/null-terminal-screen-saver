@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -156,6 +157,8 @@ def sample(binary, work, scene, fps, size, audio, args):
         interrupted = False
         invalid = False
         input_bytes = 0
+        pointer_events = 0
+        next_pointer = started
         while True:
             now = time.monotonic()
             if measured_from is None and (interrupted or now - started >= args.warmup):
@@ -177,6 +180,13 @@ def sample(binary, work, scene, fps, size, audio, args):
                     app.send(b"q")
                     if scene in ("cmatrix", "cacafire"):
                         app.process.send_signal(signal.SIGTERM)
+            if args.pointer_sweep and scene == "inferno" and quit_at is None and now >= next_pointer:
+                phase = (now - started) * 1.8
+                x = int(width * (0.50 + 0.35 * math.sin(phase)))
+                y = int(height * (0.72 + 0.13 * math.cos(phase * 0.83)))
+                app.send(f"\x1b[<35;{x + 1};{y + 1}M".encode())
+                next_pointer = now + 0.032
+                pointer_events += int(measured_from is not None)
             readable = select.select(read_fds, [], [], 0.035)[0]
             if input_fd is not None and input_fd in readable:
                 keys = os.read(input_fd, 4096)
@@ -211,7 +221,8 @@ def sample(binary, work, scene, fps, size, audio, args):
     row = json.loads(report.read_text()) if report.exists() else {}
     row.update(scene=scene, requested_fps=fps, columns=width, rows=height, audio=audio,
                measured_seconds=round(wall, 3), pty_bytes=reading_bytes,
-               pty_kib_s=round(reading_bytes / wall / 1024, 3), input_bytes=input_bytes)
+               pty_kib_s=round(reading_bytes / wall / 1024, 3), input_bytes=input_bytes,
+               synthetic_pointer_events=pointer_events)
     if first_frame is not None:
         row["first_frame_ms"] = round(first_frame, 2)
     row.update(differences(start, end, wall))
@@ -278,6 +289,7 @@ def main():
     parser.add_argument("--grid", action="append", type=grid)
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--emulator-pid", type=optional_pid, help="override terminal process detection")
+    parser.add_argument("--pointer-sweep", action="store_true", help="replay a repeatable mouse path in Inferno")
     parser.add_argument("--gpu", action="store_true", help="sample readable macOS GPU counters")
     parser.add_argument("--indexed", action="store_true", help="compare with 256-color escape sequences")
     parser.add_argument("--audio", action="store_true")
