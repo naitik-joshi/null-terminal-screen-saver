@@ -413,8 +413,8 @@ pub fn sync_supported() -> bool {
 
 const MAX_COLUMNS: usize = 400;
 const MAX_ROWS: u16 = 144;
-const OUTPUT_CHUNK: usize = 8 * 1024;
-const OUTPUT_BURST: f64 = 24.0 * 1024.0;
+const OUTPUT_CHUNK: usize = 32 * 1024;
+const OUTPUT_BURST: f64 = 48.0 * 1024.0;
 const RETRY: Duration = Duration::from_millis(8);
 
 pub fn viewport_origin(w: u16, h: u16) -> (u16, u16) {
@@ -446,8 +446,6 @@ pub struct Renderer {
     credit_at: Instant,
     write_due: Instant,
     blocked: u8,
-    next_row: usize,
-    sliced: bool,
     pub stats: Transport,
 }
 
@@ -462,13 +460,11 @@ impl Renderer {
             offset: 0,
             origin: viewport_origin(w, h),
             ceiling: output_budget(w, h),
-            rate: output_budget(w, h),
+            rate: output_budget(w, h) / 2,
             credit: OUTPUT_BURST,
             credit_at: Instant::now(),
             write_due: Instant::now(),
             blocked: 0,
-            next_row: 0,
-            sliced: false,
             stats: Transport::default(),
         }
     }
@@ -523,11 +519,15 @@ impl Renderer {
             }
             end
         };
+        let attempted = end - self.offset;
         let written = terminal.output.write(&self.bytes[self.offset..end])?;
         self.offset += written;
         self.credit -= written as f64;
         self.stats.bytes += written as u64;
-        if written == 0 {
+        if self.offset == self.bytes.len() {
+            self.stats.completed += 1;
+        }
+        if written < attempted {
             self.stats.stalls += 1;
             self.blocked = self.blocked.saturating_add(1);
             if self.blocked >= 3 {
@@ -536,15 +536,8 @@ impl Renderer {
             self.write_due = now + RETRY * u32::from(self.blocked.clamp(1, 3));
         } else {
             self.blocked = 0;
-            self.rate = (self.rate + written as u64 / 8).min(self.ceiling);
-            if self.offset == self.bytes.len() {
-                if self.sliced {
-                    self.stats.slices += 1;
-                } else {
-                    self.stats.completed += 1;
-                }
-            }
-            self.write_due = now + Duration::from_millis(2);
+            self.rate = (self.rate + written as u64 / 2).min(self.ceiling);
+            self.write_due = now + Duration::from_millis(1);
         }
         Ok(())
     }
@@ -555,27 +548,19 @@ impl Renderer {
         frame: &Frame,
         colors: &Colors,
         now: Instant,
-        animation: bool,
-    ) -> io::Result<(usize, bool)> {
+    ) -> io::Result<usize> {
         debug_assert_eq!(self.offset, self.bytes.len());
         self.bytes.clear();
         terminal.encode_mouse(&mut self.bytes);
-        // Large, dense draws can otherwise spend hundreds of milliseconds
-        // transmitting obsolete rows. Give each batch a bounded time on the wire.
-        let limit = if animation && frame.w * frame.h >= 8_000 {
-            (self.rate as usize / 18).max(2_048)
-        } else {
-            usize::MAX
-        };
-        self.sliced = self.encode(frame, colors, limit);
+        self.encode(frame, colors);
         self.offset = 0;
         self.write_due = now;
         let bytes = self.bytes.len();
         self.pump(terminal, now)?;
-        Ok((bytes, self.sliced))
+        Ok(bytes)
     }
 
-    fn encode(&mut self, frame: &Frame, colors: &Colors, limit: usize) -> bool {
+    fn encode(&mut self, frame: &Frame, colors: &Colors) {
         let control_len = self.bytes.len();
         if self.sync {
             append_ansi(&mut self.bytes, BeginSynchronizedUpdate);
@@ -586,16 +571,12 @@ impl Renderer {
             self.bytes.extend_from_slice(&colors.background);
             append_ansi(&mut self.bytes, Clear(ClearType::All));
             self.previous.clear();
-            self.next_row = 0;
             self.invalid = false;
         }
         let mut dirty = [false; MAX_COLUMNS];
         let w = frame.w as usize;
         let h = frame.h as usize;
-        let mut sliced = false;
-        let mut emitted = false;
-        for index in 0..h {
-            let y = (self.next_row + index) % h;
+        for y in 0..h {
             let range = y * w..(y + 1) * w;
             let next = &frame.cells[range.clone()];
             let prev = &self.previous.cells[range.clone()];
@@ -612,8 +593,6 @@ impl Renderer {
             if end == 0 {
                 continue;
             }
-            let row_start = self.bytes.len();
-            let ink_before = self.last_ink;
             let mut x = first;
             let mut cursor = None;
             let row = self.origin.1 + y as u16;
@@ -649,16 +628,8 @@ impl Renderer {
                     x = next_change;
                 }
             }
-            if emitted && self.bytes.len() > limit {
-                self.bytes.truncate(row_start);
-                self.last_ink = ink_before;
-                self.next_row = y;
-                sliced = true;
-                break;
-            }
-            self.previous.cells[range].copy_from_slice(next);
-            emitted = true;
         }
+        self.previous.copy_from(frame);
         if self.sync {
             if self.bytes.len() == start {
                 self.bytes.truncate(control_len);
@@ -666,7 +637,6 @@ impl Renderer {
                 append_ansi(&mut self.bytes, EndSynchronizedUpdate);
             }
         }
-        sliced
     }
 }
 
@@ -716,9 +686,9 @@ fn push_cell(bytes: &mut Vec<u8>, ink: &mut u8, cell: Cell, colors: &Colors) {
 }
 
 fn output_budget(w: u16, h: u16) -> u64 {
-    // Big terminal grids cost more for the emulator to repaint, even at the same byte rate.
     let cells = u64::from(w) * u64::from(h);
-    if cells >= 8_000 { 60 * 1024 } else { 96 * 1024 }
+    // Reserve bandwidth by viewport area, and reduce it on sustained short writes.
+    (cells * 130).clamp(256 * 1024, 2 * 1024 * 1024)
 }
 
 #[cfg(test)]
@@ -749,11 +719,7 @@ mod tests {
         frame.put(18, 11, 'b', ink);
         let mut renderer = Renderer::new(35, 15);
         renderer.sync = false;
-        renderer.encode(
-            &frame,
-            &Colors::new(Palette::Amber, ColorMode::Basic),
-            usize::MAX,
-        );
+        renderer.encode(&frame, &Colors::new(Palette::Amber, ColorMode::Basic));
         assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
     }
 
@@ -780,40 +746,35 @@ mod tests {
         renderer.sync = false;
         let mut frame = Frame::new(20, 5);
         frame.put(0, 0, 'a', shade(0, 0.00));
-        renderer.encode(&frame, &colors, usize::MAX);
+        renderer.encode(&frame, &colors);
         assert!(renderer.bytes.ends_with(b"a"));
         frame.put(0, 0, 'a', shade(0, 0.10));
         renderer.bytes.clear();
-        renderer.encode(&frame, &colors, usize::MAX);
+        renderer.encode(&frame, &colors);
         assert!(renderer.bytes.is_empty());
         frame.clear();
-        renderer.encode(&frame, &colors, usize::MAX);
+        renderer.encode(&frame, &colors);
         assert_eq!(renderer.bytes, b"\x1b[1;1H ");
     }
 
     #[test]
-    fn limited_batches_catch_up_with_the_latest_rows() {
+    fn dense_updates_encode_a_coherent_snapshot() {
         use crate::{config::Palette, theme::ColorMode};
-        let colors = Colors::new(Palette::Acid, ColorMode::Basic);
-        let mut renderer = Renderer::new(20, 4);
+        let colors = Colors::new(Palette::Acid, ColorMode::TrueColor);
+        let mut renderer = Renderer::new(211, 49);
         renderer.sync = false;
-        let mut frame = Frame::new(20, 4);
-        let ink = shade(0, 1.0);
+        let mut frame = Frame::new(211, 49);
         for row in 0..frame.h {
-            frame.put(0, row, 'A', ink);
-        }
-        assert!(renderer.encode(&frame, &colors, 30));
-        let next = renderer.next_row;
-        assert!(next > 0 && next < frame.h as usize);
-        assert_eq!(renderer.previous.cells[next * 20], BLANK);
-        frame.put(0, next as i32, 'B', ink);
-        for _ in 0..frame.h {
-            renderer.bytes.clear();
-            if !renderer.encode(&frame, &colors, 30) {
-                break;
+            for col in 0..frame.w {
+                frame.put(col, row, 'A', shade(0, (col % 12) as f32 / 11.0));
             }
         }
+        renderer.encode(&frame, &colors);
         assert!(renderer.previous.same_cells(&frame));
+        assert!(renderer.bytes.ends_with(b"A"));
+        renderer.bytes.clear();
+        renderer.encode(&frame, &colors);
+        assert!(renderer.bytes.is_empty());
     }
 
     #[test]

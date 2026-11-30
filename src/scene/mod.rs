@@ -68,16 +68,6 @@ impl Scenes {
         }
     }
 
-    pub fn cadence(&self, mode: Mode, live: bool) -> u32 {
-        match mode {
-            Mode::Identity => 36,
-            Mode::Rain => 40,
-            Mode::Inferno => 30,
-            Mode::Spectrum if !live => 24,
-            _ => 60,
-        }
-    }
-
     pub fn draw(&mut self, frame: &mut Frame, ctx: &SceneFrame<'_>) {
         match ctx.config.scene {
             Mode::Identity => self.rain.draw(frame, ctx, true),

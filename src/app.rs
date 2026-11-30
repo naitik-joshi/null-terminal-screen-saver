@@ -155,7 +155,6 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             }
             frame.clear();
             let (audio, audio_status) = capture.sample(dt, config.sensitivity);
-            let cadence = scenes.cadence(config.scene, audio.presence > 0.25);
             let context = SceneFrame {
                 dt,
                 time,
@@ -219,10 +218,8 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 if let Some(report) = &mut report {
                     report.generated(now, work, coalesced, renderer.stats);
                 }
-                let adapted = pacing.observe(now, work, cadence, coalesced);
-                let period = pacing
-                    .period()
-                    .max(Duration::from_nanos(1_000_000_000 / u64::from(cadence)));
+                let adapted = pacing.observe(now, work, coalesced);
+                let period = pacing.period();
                 next = if adapted || now.saturating_duration_since(next) > period {
                     now + period
                 } else {
@@ -232,19 +229,13 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             dirty = false;
         }
         if queued && ready && resizing.is_none() {
-            let (bytes, sliced) = renderer.draw(
-                &mut screen,
-                &frame,
-                &colors,
-                now,
-                playing && settings.is_none(),
-            )?;
+            let bytes = renderer.draw(&mut screen, &frame, &colors, now)?;
             if bytes == 0
                 && let Some(report) = &mut report
             {
                 report.unchanged();
             }
-            queued = sliced;
+            queued = false;
         }
 
         let draw = if dirty {
@@ -568,10 +559,10 @@ impl Pacing {
 
     #[cfg(test)]
     fn frame(&mut self, now: Instant, work: Duration) -> bool {
-        self.observe(now, work, 60, false)
+        self.observe(now, work, false)
     }
 
-    fn observe(&mut self, now: Instant, work: Duration, ceiling: u32, congested: bool) -> bool {
+    fn observe(&mut self, now: Instant, work: Duration, congested: bool) -> bool {
         self.frames += 1;
         self.slow += u32::from(congested || work > self.period().mul_f32(0.89));
         self.work += work;
@@ -582,9 +573,9 @@ impl Pacing {
         self.measured = (self.frames as f32 / window.as_secs_f32()).round() as u32;
         let before = self.target;
         if self.mode == FrameRate::Adaptive {
-            let expected = self.target.min(ceiling);
+            let expected = self.target;
             let crowded = self.measured * 100 < expected * 82 || self.slow * 5 >= self.frames;
-            let spare = self.target < ceiling
+            let spare = self.target < 60
                 && self.measured * 100 >= expected * 94
                 && self.work.as_secs_f32() / (self.frames as f32)
                     < self.period().as_secs_f32() * 0.25;
