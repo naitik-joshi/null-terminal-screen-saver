@@ -49,6 +49,10 @@ choices!(Layout {
     BottomRight
 });
 choices!(ClockStyle { Compact, Large });
+choices!(WeatherUnit {
+    Celsius,
+    Fahrenheit
+});
 choices!(ClockFormat { Hour24, Hour12 });
 choices!(DateStyle {
     Weekday,
@@ -158,6 +162,10 @@ pub struct Config {
     pub clock_seconds: bool,
     pub date_style: DateStyle,
     pub information_layout: Layout,
+    pub battery: bool,
+    pub weather: bool,
+    pub weather_location: String,
+    pub weather_unit: WeatherUnit,
     pub mouse: bool,
     pub exit_on_input: bool,
     pub ascii: bool,
@@ -191,6 +199,10 @@ impl Default for Config {
             clock_seconds: false,
             date_style: DateStyle::Weekday,
             information_layout: Layout::Auto,
+            battery: false,
+            weather: false,
+            weather_location: String::new(),
+            weather_unit: WeatherUnit::Celsius,
             mouse: true,
             exit_on_input: false,
             ascii: false,
@@ -221,6 +233,7 @@ impl Config {
         self.identity.text = sanitize(&self.identity.text);
         self.identity.subtitle = sanitize(&self.identity.subtitle);
         self.identity.secondary = sanitize(&self.identity.secondary);
+        self.weather_location = sanitize(&self.weather_location);
         self.sensitivity = self.sensitivity.clamp(25, 250);
         self.intensity = self.intensity.min(100);
         self.cycle_seconds = self.cycle_seconds.clamp(5, 3600);

@@ -73,7 +73,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut dirty = true;
     let mut last = Instant::now();
     let mut next = last;
-    let mut info = crate::information::Information::new(last);
+    let mut info = crate::information::Information::new(last, store.path.as_deref());
     let mut hud = String::with_capacity(96);
     let mut hud_key = None;
     let mut pacing = Pacing::new(config.fps, last);
@@ -109,7 +109,9 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             dirty = true;
         }
         let playing = !paused && !help;
-        if info.update(now, &config) {
+        let opted_in =
+            saved.weather && config.weather && saved.weather_location == config.weather_location;
+        if info.update(now, &config, opted_in) {
             dirty = true;
         }
         if notice.expire(now) {

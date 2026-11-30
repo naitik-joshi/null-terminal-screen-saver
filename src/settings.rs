@@ -40,11 +40,15 @@ enum Field {
     ClockSeconds,
     DateStyle,
     InformationLayout,
+    Weather,
+    WeatherLocation,
+    WeatherUnit,
+    Battery,
     ShowFps,
     Restore,
 }
 
-const FIELDS: [Field; 31] = [
+const FIELDS: [Field; 35] = [
     Field::Scene,
     Field::Theme,
     Field::Title,
@@ -69,6 +73,10 @@ const FIELDS: [Field; 31] = [
     Field::ClockSeconds,
     Field::DateStyle,
     Field::InformationLayout,
+    Field::Weather,
+    Field::WeatherLocation,
+    Field::WeatherUnit,
+    Field::Battery,
     Field::Hud,
     Field::ShowFps,
     Field::Fps,
@@ -105,7 +113,11 @@ impl Field {
             | Self::ClockFormat
             | Self::ClockSeconds
             | Self::DateStyle
-            | Self::InformationLayout => "Information",
+            | Self::InformationLayout
+            | Self::Weather
+            | Self::WeatherLocation
+            | Self::WeatherUnit
+            | Self::Battery => "Information",
             Self::Fps | Self::Ascii => "Performance",
             Self::Mouse | Self::Exit | Self::Restore => "Behaviour",
         }
@@ -139,6 +151,10 @@ impl Field {
             Self::ClockSeconds => "Show seconds",
             Self::DateStyle => "Date format",
             Self::InformationLayout => "Information placement",
+            Self::Weather => "Show weather",
+            Self::WeatherLocation => "Weather city or lat,lon",
+            Self::WeatherUnit => "Temperature unit",
+            Self::Battery => "Show battery",
             Self::ShowFps => "Show FPS",
             Self::Mouse => "Mouse interaction",
             Self::Exit => "Exit on input",
@@ -177,6 +193,9 @@ impl Field {
             }
             Self::Shuffle => config.shuffle = !config.shuffle,
             Self::Hud => config.hud = !config.hud,
+            Self::Weather => config.weather = !config.weather,
+            Self::WeatherUnit => config.weather_unit = step(config.weather_unit, direction),
+            Self::Battery => config.battery = !config.battery,
             Self::Clock => config.clock = !config.clock,
             Self::ClockStyle => config.clock_style = step(config.clock_style, direction),
             Self::ClockFormat => config.clock_format = step(config.clock_format, direction),
@@ -189,7 +208,11 @@ impl Field {
             Self::Mouse => config.mouse = !config.mouse,
             Self::Exit => config.exit_on_input = !config.exit_on_input,
             Self::Ascii => config.ascii = !config.ascii,
-            Self::Title | Self::Subtitle | Self::Secondary | Self::Restore => {}
+            Self::Title
+            | Self::Subtitle
+            | Self::Secondary
+            | Self::Restore
+            | Self::WeatherLocation => {}
         }
     }
 
@@ -198,6 +221,7 @@ impl Field {
             Self::Title => Some(&mut config.identity.text),
             Self::Subtitle => Some(&mut config.identity.subtitle),
             Self::Secondary => Some(&mut config.identity.secondary),
+            Self::WeatherLocation => Some(&mut config.weather_location),
             _ => None,
         }
     }
@@ -242,6 +266,10 @@ impl Field {
             Self::ClockSeconds => out.push_str(on(config.clock_seconds)),
             Self::DateStyle => display_choice(config.date_style, out),
             Self::InformationLayout => display_choice(config.information_layout, out),
+            Self::Weather => out.push_str(on(config.weather)),
+            Self::WeatherLocation => out.push_str(&config.weather_location),
+            Self::WeatherUnit => display_choice(config.weather_unit, out),
+            Self::Battery => out.push_str(on(config.battery)),
             Self::ShowFps => out.push_str(on(config.show_fps)),
             Self::Mouse => out.push_str(on(config.mouse)),
             Self::Exit => out.push_str(on(config.exit_on_input)),
@@ -331,6 +359,11 @@ impl Settings {
                 .secondary
                 .clone_from(&current.identity.secondary);
         }
+        if current.weather_location != self.original.weather_location {
+            result
+                .weather_location
+                .clone_from(&current.weather_location);
+        }
         changed!(
             scene,
             theme,
@@ -357,6 +390,9 @@ impl Settings {
             clock_seconds,
             date_style,
             information_layout,
+            weather,
+            weather_unit,
+            battery,
             mouse,
             exit_on_input,
             ascii
@@ -596,6 +632,10 @@ impl Settings {
         if h >= 8 {
             let hint = if self.editing() {
                 "Enter Accept text  /  Esc Undo text"
+            } else if matches!(FIELDS[self.cursor], Field::Weather | Field::WeatherLocation) {
+                "Ctrl+S enables Open-Meteo requests for this location"
+            } else if matches!(FIELDS[self.cursor], Field::Audio) {
+                "Ctrl+A Try system audio / Ctrl+S keep setup"
             } else {
                 "Arrows Adjust / Enter Edit / Tab Preview / ^R Defaults"
             };

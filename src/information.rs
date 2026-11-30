@@ -1,12 +1,16 @@
+mod battery;
+mod weather;
+
 use std::{
     fmt::Write,
+    path::Path,
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Local, Timelike};
 
 use crate::{
-    config::{ClockFormat, ClockStyle, Config, DateStyle, Layout, Mode},
+    config::{ClockFormat, ClockStyle, Config, DateStyle, Layout, Mode, WeatherUnit},
     terminal::Frame,
     theme::shade,
 };
@@ -25,23 +29,46 @@ pub struct Information {
     format: Option<Format>,
     time: String,
     date: String,
+    weather: weather::Weather,
+    battery: battery::Battery,
+    weather_line: String,
+    units: Option<(WeatherUnit, bool)>,
 }
 
 impl Information {
-    pub fn new(now: Instant) -> Self {
+    pub fn new(now: Instant, config: Option<&Path>) -> Self {
         Self {
             due: now,
             format: None,
             time: String::with_capacity(12),
             date: String::with_capacity(30),
+            weather: weather::Weather::new(now, config),
+            weather_line: String::with_capacity(36),
+            battery: battery::Battery::new(now),
+            units: None,
         }
     }
 
     pub fn deadline(&self, config: &Config) -> Option<Instant> {
-        (config.clock || config.identity.date).then_some(self.due)
+        [
+            (config.clock || config.identity.date).then_some(self.due),
+            self.weather.deadline(),
+            self.battery.deadline(Instant::now(), config.battery),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
-    pub fn update(&mut self, now: Instant, config: &Config) -> bool {
+    pub fn update(&mut self, now: Instant, config: &Config, opted_in: bool) -> bool {
+        let mut changed = self.battery.update(now, config.battery);
+        let location = opted_in.then_some(config.weather_location.as_str());
+        let units = (config.weather_unit, config.ascii);
+        if self.weather.update(now, location) || self.units != Some(units) {
+            self.units = Some(units);
+            self.weather.text(units.0, units.1, &mut self.weather_line);
+            changed = true;
+        }
         let format = Format {
             clock: config.clock,
             date: config.identity.date,
@@ -53,10 +80,10 @@ impl Information {
             let was_visible = self.format.take().is_some();
             self.time.clear();
             self.date.clear();
-            return was_visible;
+            return was_visible || changed;
         }
         if self.format == Some(format) && now < self.due {
-            return false;
+            return changed;
         }
         self.format = Some(format);
         let local = Local::now();
@@ -78,7 +105,11 @@ impl Information {
             && frame.w > (self.time.len() as i32 * 4 + 6)
             && frame.h > 12;
         let height = if large { 5 } else { i32::from(has_clock) };
-        let meta = [&self.date];
+        let meta = [
+            self.date.as_str(),
+            self.weather_line.as_str(),
+            self.battery.text(),
+        ];
         let height = height + meta.iter().filter(|text| !text.is_empty()).count() as i32;
         if height == 0 {
             return;
