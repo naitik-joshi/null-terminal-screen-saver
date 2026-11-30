@@ -719,7 +719,7 @@ mod tests {
         frame.put(18, 11, 'b', ink);
         let mut renderer = Renderer::new(35, 15);
         renderer.sync = false;
-        renderer.encode(&frame, &Colors::new(Palette::Amber, ColorMode::Basic));
+        renderer.encode(&frame, &Colors::new(Palette::Amber, ColorMode::Basic, None));
         assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
     }
 
@@ -741,7 +741,7 @@ mod tests {
     #[test]
     fn renderer_writes_changes_and_erases_removed_cells() {
         use crate::{config::Palette, theme::ColorMode};
-        let colors = Colors::new(Palette::Acid, ColorMode::Basic);
+        let colors = Colors::new(Palette::Acid, ColorMode::Basic, None);
         let mut renderer = Renderer::new(20, 5);
         renderer.sync = false;
         let mut frame = Frame::new(20, 5);
@@ -760,7 +760,7 @@ mod tests {
     #[test]
     fn dense_updates_encode_a_coherent_snapshot() {
         use crate::{config::Palette, theme::ColorMode};
-        let colors = Colors::new(Palette::Acid, ColorMode::TrueColor);
+        let colors = Colors::new(Palette::Acid, ColorMode::TrueColor, None);
         let mut renderer = Renderer::new(211, 49);
         renderer.sync = false;
         let mut frame = Frame::new(211, 49);

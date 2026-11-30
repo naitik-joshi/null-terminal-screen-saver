@@ -32,7 +32,11 @@ choices!(Palette {
     Cyberpunk,
     Purple,
     Ice,
-    Rgb
+    Rgb,
+    Mocha,
+    Macchiato,
+    Frappe,
+    Latte
 });
 choices!(Layout {
     Auto,

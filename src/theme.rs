@@ -2,7 +2,9 @@ use std::{env, io::Write as _};
 
 use crossterm::style::Color;
 
-use crate::config::Palette;
+use crate::config::{Mode, Palette};
+
+mod catppuccin;
 
 const RAMP: usize = 12;
 const LANES: usize = 5;
@@ -66,7 +68,9 @@ pub fn fade(color: u8, opacity: f32) -> u8 {
 }
 
 impl Colors {
-    pub fn new(palette: Palette, mode: ColorMode) -> Self {
+    pub fn new(palette: Palette, mode: ColorMode, scene: Option<Mode>) -> Self {
+        let mut backdrop = DARK;
+        let light = palette == Palette::Latte;
         let (tones, basic) = match palette {
             Palette::Acid => (
                 [
@@ -196,14 +200,29 @@ impl Colors {
                     Color::Magenta,
                 ],
             ),
+            Palette::Mocha | Palette::Macchiato | Palette::Frappe | Palette::Latte => {
+                let (background, tones) = catppuccin::colors(palette, scene);
+                backdrop = background;
+                (
+                    tones,
+                    [
+                        Color::Magenta,
+                        Color::Cyan,
+                        Color::Red,
+                        Color::Blue,
+                        Color::White,
+                    ],
+                )
+            }
         };
         let background = match mode {
             ColorMode::TrueColor => Color::Rgb {
-                r: DARK.0,
-                g: DARK.1,
-                b: DARK.2,
+                r: backdrop.0,
+                g: backdrop.1,
+                b: backdrop.2,
             },
-            ColorMode::Indexed => Color::AnsiValue(nearest(DARK)),
+            ColorMode::Indexed => Color::AnsiValue(nearest(backdrop)),
+            ColorMode::Basic if light => Color::Grey,
             ColorMode::Basic => Color::Black,
             ColorMode::Plain => Color::Reset,
         };
@@ -216,13 +235,15 @@ impl Colors {
                     (dark as f32 + (bright as f32 - dark as f32) * mix).round() as u8
                 };
                 let (r, g, b) = (
-                    channel(DARK.0, tone.0),
-                    channel(DARK.1, tone.1),
-                    channel(DARK.2, tone.2),
+                    channel(backdrop.0, tone.0),
+                    channel(backdrop.1, tone.1),
+                    channel(backdrop.2, tone.2),
                 );
                 entries[1 + lane * RAMP + level] = match mode {
                     ColorMode::TrueColor => Color::Rgb { r, g, b },
                     ColorMode::Indexed => Color::AnsiValue(nearest((r, g, b))),
+                    ColorMode::Basic if light && lane == 4 => Color::Black,
+                    ColorMode::Basic if light => dim(basic[lane]),
                     ColorMode::Basic if level < 4 => Color::DarkGrey,
                     ColorMode::Basic if level < 8 => dim(basic[lane]),
                     ColorMode::Basic => basic[lane],
@@ -336,11 +357,11 @@ mod tests {
 
     #[test]
     fn fallback_sequences_use_basic_ansi_codes() {
-        let basic = Colors::new(Palette::Acid, ColorMode::Basic);
+        let basic = Colors::new(Palette::Acid, ColorMode::Basic, None);
         assert_eq!(basic.background, b"\x1b[40m");
         assert_eq!(basic.foreground(basic.key(shade(0, 1.0))), b"\x1b[93m");
         assert_eq!(basic.key(shade(0, 0.0)), basic.key(shade(3, 0.1)));
-        let plain = Colors::new(Palette::Acid, ColorMode::Plain);
+        let plain = Colors::new(Palette::Acid, ColorMode::Plain, None);
         assert!(plain.background.is_empty());
         assert!(plain.foreground(plain.key(shade(0, 1.0))).is_empty());
     }

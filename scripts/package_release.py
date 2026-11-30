@@ -23,6 +23,7 @@ def main():
         (Path("docs/install.txt"), "README.txt"),
         (Path("LICENSE"), "LICENSE"),
         (Path("docs/licenses/space-grotesk.txt"), "licenses/space-grotesk.txt"),
+        (Path("docs/licenses/catppuccin.txt"), "licenses/catppuccin.txt"),
     ]
     out = Path("dist")
     out.mkdir(exist_ok=True)
