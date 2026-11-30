@@ -106,7 +106,9 @@ pub(super) fn colors(palette: Palette, scene: Option<Mode>) -> (Rgb, [Rgb; 5]) {
         Some(Mode::Rain) => [p.green, p.teal, p.sapphire, p.mantle, p.lavender],
         Some(Mode::Inferno) => [p.peach, p.pink, p.red, p.yellow, p.rosewater],
         Some(Mode::Dimension) => [p.lavender, p.blue, p.mauve, p.sapphire, p.text],
-        Some(Mode::Hyperspace) => [p.mauve, p.blue, p.pink, p.lavender, p.text],
+        Some(Mode::Orbit | Mode::Galaxy | Mode::Singularity) => {
+            [p.mauve, p.blue, p.pink, p.lavender, p.text]
+        }
         Some(Mode::Spectrum) => [p.mauve, p.teal, p.peach, p.blue, p.text],
         _ => [p.mauve, p.lavender, p.pink, p.teal, p.text],
     };

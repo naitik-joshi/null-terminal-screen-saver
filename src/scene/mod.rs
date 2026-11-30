@@ -1,5 +1,5 @@
+mod cosmic;
 mod dimension;
-mod hyperspace;
 mod inferno;
 mod rain;
 mod spectrum;
@@ -8,8 +8,8 @@ use crate::{
     config::{Config, Mode},
     terminal::Frame,
 };
+use cosmic::Cosmos;
 use dimension::Dimension;
-use hyperspace::Hyperspace;
 use inferno::Inferno;
 use rain::Rain;
 use spectrum::Spectrum;
@@ -54,7 +54,7 @@ pub struct Scenes {
     spectrum: Spectrum,
     dimension: Dimension,
     inferno: Inferno,
-    hyperspace: Hyperspace,
+    cosmos: Cosmos,
 }
 
 impl Scenes {
@@ -64,7 +64,7 @@ impl Scenes {
             spectrum: Spectrum::default(),
             dimension: Dimension::default(),
             inferno: Inferno::new(seed ^ 0xa1e7_96b3),
-            hyperspace: Hyperspace::new(seed ^ 0xe2d9_0af4),
+            cosmos: Cosmos::new(seed ^ 0x4714_869a),
         }
     }
 
@@ -75,7 +75,9 @@ impl Scenes {
             Mode::Rain => self.rain.draw(frame, ctx),
             Mode::Dimension => self.dimension.draw(frame, ctx),
             Mode::Inferno => self.inferno.draw(frame, ctx),
-            Mode::Hyperspace => self.hyperspace.draw(frame, ctx),
+            Mode::Orbit => self.cosmos.orbit(frame, ctx),
+            Mode::Galaxy => self.cosmos.galaxy(frame, ctx),
+            Mode::Singularity => self.cosmos.singularity(frame, ctx),
         }
     }
 }
@@ -101,7 +103,7 @@ mod tests {
             beat: 0.75,
         };
         for &theme in Palette::value_variants() {
-            for index in 0..6 {
+            for index in 0..Mode::COUNT as isize {
                 let mode = step(Mode::Identity, index);
                 let config = Config {
                     scene: mode,
@@ -151,7 +153,7 @@ mod tests {
             energy: 0.4,
             beat: 0.5,
         };
-        for index in 0..6 {
+        for index in 0..Mode::COUNT as isize {
             let mut config = Config {
                 scene: step(Mode::Identity, index),
                 ..Config::default()

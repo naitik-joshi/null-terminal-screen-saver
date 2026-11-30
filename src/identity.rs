@@ -177,7 +177,7 @@ impl Typography {
             (Layout::Auto, Mode::Spectrum) => Layout::Top,
             (Layout::Auto, Mode::Dimension) => Layout::Bottom,
             (Layout::Auto, Mode::Inferno) => Layout::Top,
-            (Layout::Auto, Mode::Hyperspace) => Layout::BottomLeft,
+            (Layout::Auto, Mode::Orbit | Mode::Galaxy | Mode::Singularity) => Layout::BottomLeft,
             (manual, _) => manual,
         };
         let left = matches!(layout, Layout::TopLeft | Layout::BottomLeft);
@@ -209,7 +209,13 @@ impl Typography {
             }
         };
         let title_x = align(title_width);
-        if !animated && id.layout == Layout::Auto && matches!(mode, Mode::Rain | Mode::Hyperspace) {
+        if !animated
+            && id.layout == Layout::Auto
+            && matches!(
+                mode,
+                Mode::Rain | Mode::Orbit | Mode::Galaxy | Mode::Singularity
+            )
+        {
             f.erase(x - 1, y - 1, width + 3, height + 2);
             if x > 0 && f.h >= 8 {
                 let line = if config.ascii { '|' } else { '│' };

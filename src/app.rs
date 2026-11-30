@@ -30,7 +30,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         .subsec_nanos();
     let mut rng = Rng::new(seed);
     if cli.shuffle || (config.shuffle && !cli.has_scene()) {
-        config.scene = step(config.scene, (rng.next() % 6) as isize);
+        config.scene = step(config.scene, (rng.next() % Mode::COUNT) as isize);
     }
 
     #[cfg(unix)]
@@ -365,7 +365,8 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                             config.dimension = step(config.dimension, 1);
                         }
                         KeyCode::Char('r') => {
-                            config.scene = step(config.scene, 1 + (rng.next() % 5) as isize)
+                            config.scene =
+                                step(config.scene, 1 + (rng.next() % (Mode::COUNT - 1)) as isize)
                         }
                         KeyCode::Char('t') => config.identity.visible = !config.identity.visible,
                         KeyCode::Char('h') => config.hud = !config.hud,

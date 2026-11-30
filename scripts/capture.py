@@ -152,7 +152,8 @@ def main():
         w, h = tiles[0].size
         gutter = 8
         label_h = 22
-        image = Image.new("RGB", (w * 2 + gutter, 3 * (h + label_h) + 2 * gutter), "#111720")
+        rows = (len(tiles) + 1) // 2
+        image = Image.new("RGB", (w * 2 + gutter, rows * (h + label_h) + (rows - 1) * gutter), "#111720")
         draw = ImageDraw.Draw(image)
         font = ImageFont.truetype(args.font, 13)
         for index, (scene, tile) in enumerate(zip(headings, tiles)):

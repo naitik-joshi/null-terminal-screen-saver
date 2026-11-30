@@ -118,7 +118,9 @@ impl Information {
         let layout = match (config.information_layout, mode) {
             (Layout::Auto, Mode::Identity | Mode::Dimension) => Layout::BottomRight,
             (Layout::Auto, Mode::Rain) => Layout::Center,
-            (Layout::Auto, Mode::Spectrum | Mode::Hyperspace) => Layout::TopRight,
+            (Layout::Auto, Mode::Spectrum | Mode::Orbit | Mode::Galaxy | Mode::Singularity) => {
+                Layout::TopRight
+            }
             (Layout::Auto, Mode::Inferno) => Layout::Top,
             (manual, _) => manual,
         };

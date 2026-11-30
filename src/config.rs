@@ -16,14 +16,21 @@ macro_rules! choices {
         pub enum $name { #[default] $first, $($item),* }
     };
 }
-choices!(Mode {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
     Identity,
     Rain,
-    Spectrum,
-    Dimension,
     Inferno,
-    Hyperspace
-});
+    Dimension,
+    Spectrum,
+    Orbit,
+    Galaxy,
+    #[serde(alias = "hyperspace")]
+    Singularity,
+}
+
 choices!(Palette {
     Acid,
     Matrix,
@@ -376,7 +383,10 @@ pub enum Launch {
     Spectrum,
     Dimension,
     Inferno,
-    Hyperspace,
+    Orbit,
+    Galaxy,
+    #[command(alias = "hyperspace")]
+    Singularity,
     /// Print terminal, configuration and audio information.
     Doctor,
 }
@@ -393,7 +403,9 @@ impl Cli {
             Some(Launch::Spectrum) => Mode::Spectrum,
             Some(Launch::Dimension) => Mode::Dimension,
             Some(Launch::Inferno) => Mode::Inferno,
-            Some(Launch::Hyperspace) => Mode::Hyperspace,
+            Some(Launch::Orbit) => Mode::Orbit,
+            Some(Launch::Galaxy) => Mode::Galaxy,
+            Some(Launch::Singularity) => Mode::Singularity,
             _ => config.scene,
         };
         if let Some(text) = &self.text {
@@ -436,6 +448,8 @@ impl Cli {
 }
 
 impl Mode {
+    pub const COUNT: u32 = 8;
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Identity => "Identity",
@@ -443,7 +457,9 @@ impl Mode {
             Self::Spectrum => "Spectrum",
             Self::Dimension => "Dimension",
             Self::Inferno => "Inferno",
-            Self::Hyperspace => "Hyperspace",
+            Self::Orbit => "Orbit",
+            Self::Galaxy => "Galaxy",
+            Self::Singularity => "Singularity",
         }
     }
 }

@@ -19,7 +19,7 @@ import tty
 
 from terminal_check import LEAVE, Session
 
-SCENES = ("identity", "rain", "spectrum", "dimension", "inferno", "hyperspace")
+SCENES = ("identity", "rain", "inferno", "dimension", "spectrum", "orbit", "galaxy", "singularity")
 
 
 def process_stats(pid):
@@ -153,6 +153,7 @@ def sample(binary, work, scene, fps, size, audio, args):
         first_frame = None
         interrupted = False
         invalid = False
+        input_bytes = 0
         while True:
             now = time.monotonic()
             if measured_from is None and (interrupted or now - started >= args.warmup):
@@ -179,6 +180,10 @@ def sample(binary, work, scene, fps, size, audio, args):
                 keys = os.read(input_fd, 4096)
                 if b"\x03" in keys or keys.lower() == b"q":
                     interrupted = True
+                elif keys and quit_at is None:
+                    app.send(keys)
+                    if measured_from is not None:
+                        input_bytes += len(keys)
             if app.master in readable:
                 data = os.read(app.master, 65536)
                 if first_frame is None and re.search(rb"\x1b\[\d+;\d+H", remaining + data):
@@ -204,7 +209,7 @@ def sample(binary, work, scene, fps, size, audio, args):
     row = json.loads(report.read_text()) if report.exists() else {}
     row.update(scene=scene, requested_fps=fps, columns=width, rows=height, audio=audio,
                measured_seconds=round(wall, 3), pty_bytes=reading_bytes,
-               pty_kib_s=round(reading_bytes / wall / 1024, 3))
+               pty_kib_s=round(reading_bytes / wall / 1024, 3), input_bytes=input_bytes)
     if first_frame is not None:
         row["first_frame_ms"] = round(first_frame, 2)
     row.update(differences(start, end, wall))
