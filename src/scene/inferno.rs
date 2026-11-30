@@ -1,14 +1,14 @@
-use crate::{config::Palette, terminal::Frame, theme::shade};
+use super::{Rng, SceneFrame, hash};
+use crate::{terminal::Frame, theme::shade};
 
-use super::{Rng, SceneFrame};
+const STEP: f32 = 1.0 / 28.0;
 
 pub struct Inferno {
     heat: Vec<f32>,
     next: Vec<f32>,
-    fuel: Vec<f32>,
+    vents: Vec<f32>,
+    grid: (usize, usize),
     rng: Rng,
-    w: usize,
-    h: usize,
     remainder: f32,
 }
 
@@ -17,141 +17,139 @@ impl Inferno {
         Self {
             heat: Vec::new(),
             next: Vec::new(),
-            fuel: Vec::new(),
+            vents: Vec::new(),
+            grid: (0, 0),
             rng: Rng::new(seed),
-            w: 0,
-            h: 0,
             remainder: 0.0,
         }
     }
 
     pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
-        // Keep the flame bed centered and its visible area bounded in fullscreen.
-        let width = f.w.min(126);
-        let origin = (f.w - width) / 2;
-        let w = ((width + 1) / 2).max(3) as usize;
-        let max_height = (2_700 / width).clamp(16, 34);
-        let h = (f.h * 4 / 5).clamp(3, max_height) as usize;
-        let baseline = (f.h - 2).max(0);
-        let pointer = ctx.mouse.map(|(x, y)| (x - origin, y));
-        let intensity = f32::from(ctx.config.intensity) * 0.01;
-        if (self.w, self.h) != (w, h) {
-            (self.w, self.h) = (w, h);
-            self.heat.resize(w * h, 0.0);
+        let canvas = (f.w * 91 / 100).max(1);
+        let left = (f.w - canvas) / 2;
+        let base = (f.h - (f.h / 17).max(1)).max(0);
+        let width = ((canvas + 1) / 2).max(3) as usize;
+        let height = (f.h * 3 / 4).clamp(4, 64) as usize;
+        let intensity = f32::from(ctx.config.intensity) / 100.0;
+        let pointer = ctx.mouse.map(|(x, y)| (x - left, base - y));
+        if self.grid != (width, height) {
+            self.grid = (width, height);
+            self.heat.resize(width * height, 0.0);
             self.heat.fill(0.0);
-            self.next.resize(w * h, 0.0);
-            self.fuel.resize(w, 0.0);
-            self.fuel.fill(0.4);
-            for warm in 0..h.min(22) {
+            self.next.resize(width * height, 0.0);
+            self.vents.resize(width, 0.0);
+            for warm in (1..=(height + 5)).rev() {
                 self.step(
-                    ctx,
+                    ctx.time - warm as f32 * STEP,
                     intensity,
-                    baseline,
-                    ctx.time - (22 - warm) as f32 * 0.033,
+                    ctx.audio.bass,
                     pointer,
                 );
             }
         }
-
         self.remainder += ctx.dt;
-        while self.remainder >= 1.0 / 30.0 {
-            self.step(ctx, intensity, baseline, ctx.time - self.remainder, pointer);
-            self.remainder -= 1.0 / 30.0;
+        while self.remainder >= STEP {
+            self.step(
+                ctx.time - self.remainder,
+                intensity,
+                ctx.audio.bass,
+                pointer,
+            );
+            self.remainder -= STEP;
         }
 
-        let ramp = b" .,:;*oxO#%@";
-        let scale = (ramp.len() - 1) as f32;
-        for row in (0..h).rev() {
-            let y = baseline - row as i32;
-            if y < 0 {
-                continue;
-            }
-            let tone = 0.86 - row as f32 / h as f32 * 0.52;
-            for col in 0..w {
-                let center = self.heat[row * w + col];
-                let right = self.heat[row * w + (col + 1).min(w - 1)];
-                for (offset, heat) in [center, (center + right) * 0.5].into_iter().enumerate() {
-                    if (col * 2 + offset) as i32 >= width {
-                        break;
-                    }
-                    let index = (heat.clamp(0.0, 1.0) * scale) as usize;
-                    if index < 1 {
+        let ramp = if ctx.config.ascii {
+            ['.', ':', '+', 'x', 'x', 'O', '#', '@', '@']
+        } else {
+            ['·', '.', ':', '╷', '+', '░', '▒', '▓', '█']
+        };
+        for rise in 0..height.min(base as usize + 1) {
+            let row = base - rise as i32;
+            for col in 0..width {
+                let heat = self.heat[rise * width + col];
+                let adjacent = self.heat[rise * width + (col + 1).min(width - 1)];
+                for (offset, heat) in [heat, (heat + adjacent) * 0.5].into_iter().enumerate() {
+                    let x = (col * 2 + offset) as i32;
+                    if heat < 0.16 || x >= canvas {
                         continue;
                     }
-                    let lane = match ctx.config.theme {
-                        Palette::Amber if heat < 0.40 => 2,
-                        Palette::Amber if heat < 0.67 => 1,
-                        Palette::Ice if heat < 0.52 => 1,
-                        Palette::Rgb => (4.99 * (1.0 - heat.min(1.0))) as usize,
-                        _ if heat > 0.91 => 4,
-                        _ if heat < 0.54 => 1,
-                        _ => 0,
+                    let (lane, light) = match heat {
+                        ..0.29 => (2, 0.28),
+                        ..0.46 => (2, 0.52),
+                        ..0.63 => (1, 0.62),
+                        ..0.78 => (0, 0.74),
+                        ..0.94 => (3, 0.90),
+                        _ => (4, 1.0),
                     };
-                    f.put(
-                        origin + (col * 2 + offset) as i32,
-                        y,
-                        ramp[index] as char,
-                        shade(lane, tone),
-                    );
+                    let index = ((heat - 0.16) * 9.1).clamp(0.0, 8.0) as usize;
+                    f.put(left + x, row, ramp[index], shade(lane, light));
                 }
             }
         }
+        // Embers rise above the tongues on independent, staggered paths.
+        let embers = (canvas / 10).min(25);
+        for index in 0..embers {
+            let time = ctx.time * (0.30 + ctx.audio.beat * 0.10) + index as f32 * 0.618;
+            let phase = time.fract();
+            let key = hash(index as u32 ^ (time.floor() as u32).wrapping_mul(19));
+            let origin = ((key % 10_000) as f32 / 10_000.0 * 0.74 + 0.13) * canvas as f32;
+            let wind = (phase * 3.2 + index as f32).sin() * (1.0 + phase * 5.5);
+            let rise = height as f32 * (0.36 + 0.95 * phase);
+            let glyph = if ctx.config.ascii { '.' } else { '·' };
+            f.put(
+                left + (origin + wind) as i32,
+                base - rise as i32,
+                glyph,
+                shade(2, 0.51 * (1.0 - phase) + 0.07),
+            );
+        }
     }
 
-    fn step(
-        &mut self,
-        ctx: &SceneFrame<'_>,
-        intensity: f32,
-        baseline: i32,
-        time: f32,
-        mouse: Option<(i32, i32)>,
-    ) {
-        let w = self.w;
-        let h = self.h;
-        let bass = ctx.audio.bass;
-        let turbulence = ctx.audio.treble * 0.6 + ctx.audio.beat * 0.35;
-        let cooling = (0.84 - intensity * 0.27 - bass * 0.23) / h.max(10) as f32;
-        let drift = (time * 0.63).sin();
-        for x in 0..w {
-            let p = x as f32 / (w - 1) as f32;
-            let edge = (p * (1.0 - p) * 8.6).min(1.0);
-            let trend =
-                0.74 + (p * 27.0 + time * 1.8).sin() * 0.10 + (p * 46.0 - time * 2.4).cos() * 0.08;
-            let heat =
-                ((trend + self.rng.unit() * 0.42) * edge + bass * 0.22 + ctx.audio.energy * 0.07)
-                    .min(1.22);
-            self.fuel[x] += (heat - self.fuel[x]) * 0.38;
-            self.next[x] = self.fuel[x];
+    fn step(&mut self, time: f32, intensity: f32, bass: f32, mouse: Option<(i32, i32)>) {
+        let (width, height) = self.grid;
+        let plume = 0.83 + intensity * 0.16 + bass * 0.12;
+        for col in 0..width {
+            let x = col as f32 / (width - 1) as f32;
+            let rim = (12.0 * x * (1.0 - x)).clamp(0.0, 1.0);
+            let rolls = (x * 37.0 + (time * 1.55).sin() * 1.3).sin() * 0.54
+                + (x * 61.0 - time * 2.1).sin() * 0.27
+                + (x * 18.5 + time * 1.04).cos() * 0.19;
+            let vent = (0.42 + rolls * 0.75).clamp(0.0, 1.0);
+            let fuel = (0.31 + vent * 0.58 + self.rng.unit() * 0.09) * rim * plume;
+            self.vents[col] = self.vents[col] * 0.74 + fuel * 0.26;
+            self.next[col] = self.vents[col] * 1.39;
         }
-        for row in 1..h {
-            let y = baseline - row as i32;
-            for x in 0..w {
-                let random = self.rng.unit();
-                let wobble = random + drift * 0.18;
-                let shifted = if wobble > 0.69 - turbulence * 0.12 {
-                    (x + 1).min(w - 1)
-                } else if wobble < 0.30 + turbulence * 0.11 {
-                    x.saturating_sub(1)
-                } else {
-                    x
-                };
-                let below = (row - 1) * w;
-                let diffused = self.heat[below + shifted] * 0.75
-                    + (self.heat[below + shifted.saturating_sub(1)]
-                        + self.heat[below + (shifted + 1).min(w - 1)])
-                        * 0.125;
-                let pointer = mouse.map_or(0.0, |(px, py)| {
-                    let distance = (x as i32 * 2 - px).abs() + (y - py).abs() * 3;
-                    (1.0 - distance as f32 / 11.0).max(0.0) * 0.15
+        for rise in 1..height {
+            let age = rise as f32 / height as f32;
+            let curl = (time * 1.6 + rise as f32 * 0.21).sin();
+            let drift = curl * 0.40 + (time * 0.53 + rise as f32 * 0.63).cos() * 0.25;
+            let below = (rise - 1) * width;
+            let lower = rise.saturating_sub(2) * width;
+            for col in 0..width {
+                let l = col.saturating_sub(1);
+                let r = (col + 1).min(width - 1);
+                let noise = self.rng.unit();
+                let a = 0.17 + drift * 0.16;
+                let b = 0.17 - drift * 0.16;
+                let lifted = self.heat[below + l] * a
+                    + self.heat[below + r] * b
+                    + self.heat[below + col] * 0.44
+                    + self.heat[lower + col] * 0.22;
+                let point = mouse.map_or(0.0, |(x, y)| {
+                    (1.0 - (x.abs_diff((col * 2) as i32) as f32
+                        + y.abs_diff(rise as i32) as f32 * 2.0)
+                        / 12.0)
+                        .max(0.0)
+                        * 0.12
                 });
-                let lower = if row > 2 {
-                    self.heat[(row - 3) * w + shifted] * 0.24
-                } else {
-                    diffused * 0.24
-                };
-                let heat = diffused * 0.60 + self.heat[row * w + x] * 0.16 + lower;
-                self.next[row * w + x] =
-                    (heat + pointer - cooling * (0.65 + random * 1.05) - 0.015 * random).max(0.0);
+                let source = (col as f32 - curl * age * 3.1)
+                    .round()
+                    .clamp(0.0, (width - 1) as f32) as usize;
+                let tongue = 0.17 + self.vents[source].powi(2) * 1.04 + bass * 0.17;
+                let feather = (age - tongue).max(0.0) * 0.39;
+                let cooling = (0.88 + noise * 0.87) * (0.53 - bass * 0.19) / height as f32;
+                self.next[rise * width + col] =
+                    (lifted + point - cooling - feather - noise * 0.008).max(0.0);
             }
         }
         std::mem::swap(&mut self.heat, &mut self.next);
