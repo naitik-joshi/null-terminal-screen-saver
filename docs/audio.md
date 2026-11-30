@@ -11,8 +11,20 @@ NULL runs CAVA as an optional local subprocess. It supplies its own temporary co
 
 Run `null doctor` to see the CAVA executable, version, configured capture method, and configuration path. Press **H** to show the live audio status. Press **A** to stop capture or retry it after changing permissions or restarting an audio service. Run `null --no-audio` to start in ambient mode.
 
-## Feasibility check
+## Capture implementation
 
-CAVA was absent from PATH and the Homebrew and system binary locations on the Apple M4 development Mac. Local Core Audio permission, hardware playback capture, native CAVA CPU, and the Linux and Windows playback paths remain unverified. A subprocess fixture exercised the same stdout pipe and validated playback-state transitions, cleanup on toggle and exit, and isolation of the generated configuration.
+A subprocess fixture exercises the stdout pipe and verifies playback-state transitions, cleanup on toggle and exit, and isolation of the generated configuration. Linux and Windows hardware playback paths still need a live test.
 
 The Core Audio tap setup follows [CAVA 1.0.0's tap implementation](https://github.com/karlstav/cava/blob/1.0.0/input/coreaudio_tap.m) and [Apple's Core Audio tap documentation](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps). Output and capture defaults were checked against [CAVA's example config](https://github.com/karlstav/cava/blob/1.0.0/example_files/config), [raw output source](https://github.com/karlstav/cava/blob/1.0.0/output/raw.c), [PipeWire input](https://github.com/karlstav/cava/blob/1.0.0/input/pipewire.c), [PulseAudio input](https://github.com/karlstav/cava/blob/1.0.0/input/pulse.c), and [Windows input](https://github.com/karlstav/cava/blob/1.0.0/input/winscap.c).
+
+## Overhaul verification
+
+Homebrew CAVA 1.0.0 was installed on the Apple M4. Binary inspection confirmed that it links the Core Audio process-tap API and includes the compiled `input_coreaudio_tap` entry point.
+
+A hardware playback probe is pending approval for macOS System Audio Recording. The approval check blocked the command because starting the tap can request sensitive permission. The verified capture path remains limited to an offline test with a temporary FIFO and synthetic PCM. The installed CAVA returned valid 32-band frames, zero peaks during both silent intervals, and dominant bands 9 and 24 for 240 Hz and 2,400 Hz respectively. Band indexes start at zero.
+
+```sh
+python3 scripts/cava_fifo.py
+```
+
+The regression suite also compares each scene against an active synthetic band signal and exercises silence recovery and subprocess cleanup. [CPU measurements and test scope](performance.md)

@@ -99,6 +99,51 @@ mod tests {
     };
 
     #[test]
+    fn audio_changes_the_output_of_each_scene() {
+        let active = Signal {
+            bands: std::array::from_fn(|index| ((31 - index) as f32 / 31.0).powi(2)),
+            presence: 1.0,
+            bass: 0.70,
+            mids: 0.38,
+            treble: 0.22,
+            energy: 0.76,
+            beat: 0.75,
+        };
+        for index in 0..6 {
+            let mode = step(Mode::Identity, index);
+            let config = Config {
+                scene: mode,
+                ..Config::default()
+            };
+            let render = |audio: Signal| {
+                let mut scene = Scenes::new(207);
+                let mut typography = Typography::default();
+                let mut frame = Frame::new(102, 32);
+                for tick in 0..40 {
+                    let time = tick as f32 / 30.0;
+                    frame.clear();
+                    scene.draw(
+                        &mut frame,
+                        &SceneFrame {
+                            dt: 1.0 / 30.0,
+                            time,
+                            config: &config,
+                            audio,
+                            mouse: None,
+                        },
+                    );
+                    typography.draw(&mut frame, mode, &config, time, audio.energy, "");
+                }
+                frame
+            };
+            assert!(
+                !render(Signal::default()).same_cells(&render(active)),
+                "{mode:?} ignored audio"
+            );
+        }
+    }
+
+    #[test]
     fn scenes_survive_resizes_and_draw_both_with_and_without_audio() {
         let mut scenes = Scenes::new(82);
         let mut typography = Typography::default();

@@ -1,0 +1,34 @@
+{
+  "cava_path": "Homebrew CAVA 1.0.0, through a test-only PCM FIFO",
+  "idle": {},
+  "cases": [
+    {
+      "frames": 845,
+      "skipped": 77,
+      "coalesced": 0,
+      "writes": 768,
+      "bytes": 60821,
+      "stalls": 0,
+      "fps": 60.002,
+      "completed_fps": 54.599,
+      "p95_ms": 17.3,
+      "mean_work_ms": 0.0103,
+      "scene": "spectrum",
+      "requested_fps": 60,
+      "columns": 104,
+      "rows": 32,
+      "audio": true,
+      "measured_seconds": 14.003,
+      "pty_bytes": 60695,
+      "pty_kib_s": 4.233,
+      "first_frame_ms": 5.74,
+      "app_cpu": 0.357,
+      "app_rss_mib": 4.969,
+      "cava_cpu": 0.786,
+      "cava_rss_mib": 6.438,
+      "combined_cpu": 1.143,
+      "combined_rss_mib": 11.407,
+      "build": "current"
+    }
+  ]
+}

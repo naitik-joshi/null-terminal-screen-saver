@@ -59,6 +59,11 @@ impl Frame {
         self.cells.iter().filter(|cell| **cell != BLANK).count()
     }
 
+    #[cfg(test)]
+    pub fn same_cells(&self, other: &Self) -> bool {
+        self.cells == other.cells
+    }
+
     pub fn clear(&mut self) {
         self.cells.fill(BLANK);
     }
