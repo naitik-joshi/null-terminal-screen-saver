@@ -70,9 +70,9 @@ impl Scenes {
 
     pub fn draw(&mut self, frame: &mut Frame, ctx: &SceneFrame<'_>) {
         match ctx.config.scene {
-            Mode::Identity => self.rain.draw(frame, ctx, true),
+            Mode::Identity => {}
             Mode::Spectrum => self.spectrum.draw(frame, ctx),
-            Mode::Rain => self.rain.draw(frame, ctx, false),
+            Mode::Rain => self.rain.draw(frame, ctx),
             Mode::Dimension => self.dimension.draw(frame, ctx),
             Mode::Inferno => self.inferno.draw(frame, ctx),
             Mode::Hyperspace => self.hyperspace.draw(frame, ctx),
@@ -176,7 +176,7 @@ mod tests {
                             mouse: Some((1, 1)),
                         },
                     );
-                    typography.draw(&mut frame, config.scene, &config, 1.0, audio);
+                    typography.draw(&mut frame, config.scene, &config, i as f32 * 3.0, audio);
                     if w >= 88 {
                         assert!(
                             frame.occupied() > 50,
