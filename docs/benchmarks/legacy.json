@@ -1,0 +1,34 @@
+{
+  "cava_path": "/opt/homebrew/bin/cava",
+  "idle": {},
+  "cases": [
+    {
+      "scene": "cmatrix",
+      "requested_fps": 30,
+      "columns": 80,
+      "rows": 24,
+      "audio": false,
+      "measured_seconds": 12.007,
+      "pty_bytes": 604975,
+      "pty_kib_s": 49.203,
+      "first_frame_ms": 78.39,
+      "app_cpu": 0.833,
+      "app_rss_mib": 1.328,
+      "build": "current"
+    },
+    {
+      "scene": "cacafire",
+      "requested_fps": 30,
+      "columns": 80,
+      "rows": 24,
+      "audio": false,
+      "measured_seconds": 12.011,
+      "pty_bytes": 10481376,
+      "pty_kib_s": 852.172,
+      "first_frame_ms": 5.18,
+      "app_cpu": 7.493,
+      "app_rss_mib": 2.453,
+      "build": "current"
+    }
+  ]
+}

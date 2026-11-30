@@ -72,6 +72,7 @@ class Session:
         assert b"\x1b[?25h" in output
         assert self.process.wait(timeout=2) == 0
         assert termios.tcgetattr(self.slave) == self.saved_attributes
+        return output
 
 
 def check_scenes(binary, env):

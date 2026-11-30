@@ -1,10 +1,12 @@
 # NULL
 
-Six procedural scenes for your terminal, with your own identity text and optional system audio. Launch `null` for Identity in Acid at a 60 FPS target. Everything runs locally.
+Six procedural scenes for your terminal, with your own identity text and optional system audio. Launch `null` for Identity in Acid, with a 60 FPS presentation ceiling. Everything runs locally.
 
 ![NULL Identity in the Acid palette](docs/images/identity.png)
 
-_Identity captured from the release binary's terminal output._
+_Identity replayed from the release binary's terminal output._
+
+[Large-grid Identity](docs/images/identity-large.png) · [Terminal recording](docs/recordings/identity.cast). Play the recording with `asciinema play docs/recordings/identity.cast`.
 
 ## Install and run
 
@@ -29,16 +31,18 @@ null doctor
 
 ## Scenes
 
-![Terminal captures of Rain, Spectrum, Dimension, Inferno, Hyperspace, and Identity](docs/images/scenes.png)
+![Terminal captures of all six scenes](docs/images/scenes.png)
+
+[Prototype captures at the same 96×30 grid](docs/images/scenes-before.png) · [Large-grid Inferno](docs/images/inferno-large.png)
 
 | Scene | What moves |
 | --- | --- |
-| **Identity** | Large ASCII type with character substitutions, restrained chromatic glitches, faint rain, and a travelling signal line. |
-| **Rain** | Streams fall at different depths and speeds, with fading glyphs and occasional glitches. |
-| **Spectrum** | Mirrored, upright, or radial frequency bands. A labeled ambient pattern takes over during silence or when capture is unavailable. |
-| **Dimension** | A depth-shaded torus, sphere, and wireframe cube rotate in sequence. |
-| **Inferno** | Upward heat diffusion and turbulence drive ASCII flames. Choose **Amber** for warm fire, **Ice** for blue, or a neon palette. |
-| **Hyperspace** | Stars move through depth with radial trails and short warp bursts. |
+| **Identity** | Wide letterforms made of terminal characters, restrained RGB glitches, layered rain, and a travelling signal line. |
+| **Rain** | Three depths of rain with shifting curtains, luminous leaders, and fading trails. |
+| **Spectrum** | Mirrored, upright, or radial frequency bands with fractional heights and decaying peaks. A labeled signal sweep marks standby. |
+| **Dimension** | A larger torus, sphere, and wireframe cube rotate under directional light with depth sorting. |
+| **Inferno** | Flame tongues, amber cores, and embers rise through a cooling heat field. Acid uses a warm fire palette here. Ice gives blue fire. |
+| **Hyperspace** | An inclined dust band frames the vanishing point. Near stars leave longer trails as the scene eases into warp. |
 
 Each scene places identity text within its own composition. Identity uses large type where it fits. Titles in narrow terminals fall back to a compact line. The eight palettes are Acid, Matrix, Mono, Amber, Cyberpunk, Purple, Ice, and RGB.
 
@@ -91,9 +95,11 @@ date = false
 
 ## Performance and compatibility
 
-60 FPS is the default target. Terminal output is paced separately, so dense scenes and large grids may present fewer frames while input stays responsive. The renderer centers its active area when the terminal exceeds 240 columns or 90 rows. Use `--ascii` for basic color and ASCII glyphs, or set `NO_COLOR` for uncolored output.
+60 FPS is a ceiling. Identity, Rain, Inferno, and silent Spectrum update their motion at up to 36, 40, 30, and 24 frames per second respectively. Dimension, Hyperspace, and active Spectrum can use the full ceiling. Under load the renderer keeps the most recent scene state and finishes the VT sequence already in flight. Truecolor follows terminal capability as the window grows. Grids beyond 400×144 center the active area.
 
-On the Apple M4, Identity averaged **59.2 FPS** in a large Ratty window that grew to 266×80. Rain averaged **39.3 FPS** and Inferno **20.5 FPS** in the same test. Across the PTY runs, NULL stayed near **6.1–6.5 MiB** of peak resident memory. [Benchmarks, fullscreen regression, and platform checks](docs/performance.md)
+Use `--fps 30` for a balanced ceiling, `--eco` for 15 FPS, and `--fps adaptive` for automatic pacing. Use `--ascii` for basic color and ASCII glyphs, or set `NO_COLOR` for uncolored output.
+
+[Measured CPU, terminal traffic, and emulator comparisons](docs/performance.md)
 
 ## Development and release
 
@@ -107,6 +113,6 @@ python3 scripts/terminal_check.py
 
 The Unix terminal checks and packaging scripts use Python 3.11 or later. GitHub Actions define native jobs for Apple Silicon and Intel macOS, GNU/Linux on x86-64 and ARM64, and Windows x86-64. Run **Build release artifacts** with the version from `Cargo.toml` to generate archives and checksums.
 
-Identity takes visual cues from the portfolio boot sequence. Its effects, type grid, and scene implementations are original Rust code. [Portfolio reference](https://naitikjoshi.com.np/)
+Identity takes visual cues from the portfolio boot sequence. Its cached text masks use Space Grotesk Bold under the SIL Open Font License. The terminal effects are implemented in Rust. [Portfolio reference](https://naitikjoshi.com.np/) · [Space Grotesk license](docs/licenses/space-grotesk.txt)
 
 [MIT license](LICENSE)

@@ -18,9 +18,12 @@ def main():
     name = f"null-v{version}-{target}"
     windows = sys.platform == "win32"
     binary = Path("target/release") / ("null.exe" if windows else "null")
-    docs = [Path("README.md"), Path("LICENSE"), Path("docs/audio.md"), Path("docs/performance.md"),
-            *sorted(Path("docs/images").glob("*.png"))]
-    files = [(binary, binary.name), *((path, path.as_posix()) for path in docs)]
+    files = [
+        (binary, binary.name),
+        (Path("docs/install.txt"), "README.txt"),
+        (Path("LICENSE"), "LICENSE"),
+        (Path("docs/licenses/space-grotesk.txt"), "licenses/space-grotesk.txt"),
+    ]
     out = Path("dist")
     out.mkdir(exist_ok=True)
     if windows:

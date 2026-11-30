@@ -248,6 +248,18 @@ def grid(text):
     return tuple(map(int, match.groups()))
 
 
+def optional_pid(text):
+    if not text.strip():
+        return None
+    try:
+        pid = int(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("use a single numeric process ID") from error
+    if pid <= 0:
+        raise argparse.ArgumentTypeError("use a positive process ID")
+    return pid
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/null"))
@@ -258,7 +270,7 @@ def main():
     parser.add_argument("--fps", choices=(15, 30, 60), type=int, action="append")
     parser.add_argument("--grid", action="append", type=grid)
     parser.add_argument("--visible", action="store_true")
-    parser.add_argument("--emulator-pid", type=int)
+    parser.add_argument("--emulator-pid", type=optional_pid, help="override terminal process detection")
     parser.add_argument("--gpu", action="store_true", help="sample readable macOS GPU counters")
     parser.add_argument("--indexed", action="store_true", help="compare with 256-color escape sequences")
     parser.add_argument("--audio", action="store_true")
@@ -300,9 +312,10 @@ def main():
                             if key in row and key in baseline:
                                 row[name + "_increment_pp"] = round(row[key] - baseline[key], 3)
                         rows.append(row)
+                        cadence = f"{row['fps']:5.1f} cadence" if "fps" in row else "cadence unavailable"
+                        cpu = f"{row['app_cpu']:5.2f}% CPU" if "app_cpu" in row else "CPU unavailable"
                         print(f"{label:7} {scene:10} {size[0]}×{size[1]} {fps:2} "
-                              f"{row.get('fps', 0):5.1f} cadence, {row['pty_kib_s']:7.2f} KiB/s, "
-                              f"app {row.get('app_cpu', 0):5.2f}% CPU", flush=True)
+                              f"{cadence}, {row['pty_kib_s']:7.2f} KiB/s, app {cpu}", flush=True)
                         if args.out:
                             args.out.write_text(json.dumps(
                                 {"cava_path": shutil.which("cava"), "idle": baseline, "cases": rows},
