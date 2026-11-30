@@ -121,17 +121,30 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         // Compose against wall time. While VT bytes drain, keep only the latest
         // composed state. The in-flight sequence remains intact across resize.
         let ready = renderer.ready(&screen, now)?;
+        if let Some(report) = &mut report {
+            report.completed(renderer.stats);
+        }
         if resizing.is_none() && (dirty || (playing && now >= next)) {
             let scheduled = playing && now >= next;
             let coalesced = queued;
-            let dt = if playing {
-                now.saturating_duration_since(last).as_secs_f32().min(0.2)
+            let period = pacing.period();
+            let missed = if scheduled {
+                now.duration_since(next).as_nanos() / period.as_nanos()
+            } else {
+                0
+            };
+            let missed = missed.min(u128::from(u32::MAX)) as u32;
+            let logical = next + period * missed;
+            let elapsed = if scheduled {
+                let elapsed = logical.saturating_duration_since(last).as_secs_f32();
+                last = logical;
+                elapsed
             } else {
                 0.0
             };
-            last = now;
-            if playing {
-                time = (time + dt).min(32_768.0);
+            let dt = elapsed.min(0.2);
+            if scheduled {
+                time = (time + elapsed).min(32_768.0);
                 // Preserve fractional precision across long sessions.
                 if time >= 32_768.0 {
                     time = 0.0;
@@ -223,24 +236,24 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
             if scheduled {
                 let work = now.elapsed();
                 if let Some(report) = &mut report {
-                    report.generated(now, work, coalesced, renderer.stats);
+                    report.generated(now, work, coalesced, missed, renderer.stats);
                 }
                 let adapted = pacing.observe(now, work, coalesced);
-                let period = pacing.period();
-                next = if adapted || now.saturating_duration_since(next) > period {
-                    now + period
+                next = if adapted {
+                    now + pacing.period()
                 } else {
-                    next + period
+                    logical + period
                 };
             }
             dirty = false;
         }
         if queued && ready && resizing.is_none() {
             let bytes = renderer.draw(&mut screen, &frame, &colors, now)?;
-            if bytes == 0
-                && let Some(report) = &mut report
-            {
-                report.unchanged();
+            if let Some(report) = &mut report {
+                report.completed(renderer.stats);
+                if bytes == 0 {
+                    report.unchanged();
+                }
             }
             queued = false;
         }

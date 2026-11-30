@@ -9,16 +9,58 @@ use crate::terminal::Transport;
 const BINS: usize = 2_001;
 const BIN_US: usize = 100;
 
+struct Intervals {
+    bins: Box<[u32]>,
+    last: Option<Instant>,
+    count: u64,
+}
+
+impl Default for Intervals {
+    fn default() -> Self {
+        Self {
+            bins: vec![0; BINS].into_boxed_slice(),
+            last: None,
+            count: 0,
+        }
+    }
+}
+
+impl Intervals {
+    fn record(&mut self, now: Instant) {
+        if let Some(prev) = self.last.replace(now) {
+            let bin =
+                (now.duration_since(prev).as_micros() / BIN_US as u128).min((BINS - 1) as u128);
+            self.bins[bin as usize] += 1;
+            self.count += 1;
+        }
+    }
+
+    fn percentile(&self, percent: u64) -> f64 {
+        let rank = (self.count * percent).div_ceil(100);
+        let mut observed = 0;
+        let bin = self
+            .bins
+            .iter()
+            .position(|&n| {
+                observed += u64::from(n);
+                observed >= rank
+            })
+            .unwrap_or(BINS - 1);
+        bin as f64 * BIN_US as f64 / 1_000.0
+    }
+}
+
 pub struct FrameReport {
     path: PathBuf,
     warm_until: Instant,
     first: Option<(Instant, Transport)>,
-    last: Option<Instant>,
     frames: u64,
     skipped: u64,
     coalesced: u64,
+    missed: u64,
     work: Duration,
-    intervals: [u32; BINS],
+    generated_at: Intervals,
+    completed_at: Intervals,
 }
 
 impl FrameReport {
@@ -33,12 +75,13 @@ impl FrameReport {
             path: path.into(),
             warm_until: Instant::now() + Duration::from_secs_f64(warmup),
             first: None,
-            last: None,
             frames: 0,
             skipped: 0,
             coalesced: 0,
+            missed: 0,
             work: Duration::ZERO,
-            intervals: [0; BINS],
+            generated_at: Intervals::default(),
+            completed_at: Intervals::default(),
         })
     }
 
@@ -47,66 +90,50 @@ impl FrameReport {
         at: Instant,
         work: Duration,
         coalesced: bool,
+        missed: u32,
         transport: Transport,
     ) {
         if at < self.warm_until {
             return;
         }
         self.first.get_or_insert((at, transport));
-        if let Some(prev) = self.last.replace(at) {
-            let bin =
-                (at.duration_since(prev).as_micros() / BIN_US as u128).min((BINS - 1) as u128);
-            self.intervals[bin as usize] += 1;
-        }
+        self.generated_at.record(at);
         self.frames += 1;
         self.coalesced += u64::from(coalesced);
+        self.missed += u64::from(missed);
         self.work += work;
     }
 
-    pub fn unchanged(&mut self) {
-        if self.first.is_some() {
-            self.skipped += 1;
+    pub fn completed(&mut self, transport: Transport) {
+        if let (Some((first, _)), Some(at)) = (self.first, transport.last_complete)
+            && at >= first
+            && self.completed_at.last != Some(at)
+        {
+            self.completed_at.record(at);
         }
     }
 
+    pub fn unchanged(&mut self) {
+        self.skipped += u64::from(self.first.is_some());
+    }
+
     pub fn write(self, transport: Transport) -> io::Result<()> {
-        let Some(((first, initial), last)) = self.first.zip(self.last) else {
+        let Some(((first, initial), last)) = self.first.zip(self.generated_at.last) else {
             return Ok(());
         };
-        let seconds = last.duration_since(first).as_secs_f64();
-        let samples = self.frames.saturating_sub(1);
-        let mut count = 0;
-        let p95 = self
-            .intervals
-            .iter()
-            .position(|&n| {
-                count += u64::from(n);
-                count >= (samples * 95).div_ceil(100)
-            })
-            .unwrap_or(BINS - 1) as f64
-            * BIN_US as f64
-            / 1_000.0;
-        let writes = transport.completed - initial.completed;
-        let slices = transport.slices - initial.slices;
-        let bytes = transport.bytes - initial.bytes;
-        let stalls = transport.stalls - initial.stalls;
-        let fps = if seconds > 0.0 {
-            samples as f64 / seconds
-        } else {
-            0.0
-        };
-        let completed_fps = if seconds > 0.0 {
-            writes as f64 / seconds
-        } else {
-            0.0
-        };
-        let work_ms = self.work.as_secs_f64() * 1_000.0 / self.frames as f64;
-        fs::write(
-            self.path,
-            format!(
-                "{{\"frames\":{},\"skipped\":{},\"coalesced\":{},\"writes\":{writes},\"slices\":{slices},\"bytes\":{bytes},\"stalls\":{stalls},\"fps\":{fps:.3},\"completed_fps\":{completed_fps:.3},\"p95_ms\":{p95:.2},\"mean_work_ms\":{work_ms:.4}}}\n",
-                self.frames, self.skipped, self.coalesced
-            ),
-        )
+        let seconds = last.duration_since(first).as_secs_f64().max(0.001);
+        let count = transport.completed - initial.completed;
+        let payload = serde_json::json!({
+            "frames": self.frames, "skipped": self.skipped, "coalesced": self.coalesced,
+            "missed": self.missed, "writes": count, "slices": transport.slices - initial.slices,
+            "syscalls": transport.writes - initial.writes, "bytes": transport.bytes - initial.bytes,
+            "stalls": transport.stalls - initial.stalls, "fps": self.generated_at.count as f64 / seconds,
+            "completed_fps": count as f64 / seconds, "p50_ms": self.generated_at.percentile(50),
+            "p95_ms": self.generated_at.percentile(95), "p99_ms": self.generated_at.percentile(99),
+            "draw_p50_ms": self.completed_at.percentile(50), "draw_p95_ms": self.completed_at.percentile(95),
+            "draw_p99_ms": self.completed_at.percentile(99),
+            "mean_work_ms": self.work.as_secs_f64() * 1000.0 / self.frames as f64,
+        });
+        fs::write(self.path, payload.to_string())
     }
 }

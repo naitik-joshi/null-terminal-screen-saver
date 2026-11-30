@@ -472,6 +472,8 @@ pub struct Transport {
     pub completed: u64,
     pub slices: u64,
     pub stalls: u64,
+    pub writes: u64,
+    pub last_complete: Option<Instant>,
 }
 
 pub struct Renderer {
@@ -552,24 +554,43 @@ impl Renderer {
                     .max(Duration::from_millis(2));
             return Ok(());
         }
-        let end = self.offset + count;
-        #[cfg(windows)]
-        let end = {
-            let mut end = end;
-            while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
-                end -= 1;
+        let mut left = count;
+        let mut written = 0;
+        let mut stalled = false;
+        // In particular, Darwin PTYs can accept only a short prefix at a time.
+        // Drain a bounded burst between input checks and yield on the first EAGAIN.
+        for _ in 0..4 {
+            if left == 0 {
+                break;
             }
-            end
-        };
-        let written = terminal.output.write(&self.bytes[self.offset..end])?;
-        self.offset += written;
+            let end = self.offset + left;
+
+            #[cfg(windows)]
+            let end = {
+                let mut end = end;
+                while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
+                    end -= 1;
+                }
+                end
+            };
+            self.stats.writes += 1;
+            let n = terminal.output.write(&self.bytes[self.offset..end])?;
+            if n == 0 {
+                stalled = true;
+                break;
+            }
+            self.offset += n;
+            left -= n;
+            written += n;
+        }
         self.credit -= written as f64;
         self.stats.bytes += written as u64;
         if self.offset == self.bytes.len() {
             self.stats.completed += 1;
+            self.stats.last_complete = Some(Instant::now());
         }
+        self.stats.stalls += u64::from(stalled);
         if written == 0 {
-            self.stats.stalls += 1;
             self.blocked = self.blocked.saturating_add(1);
             if self.blocked >= 5 {
                 self.rate = (self.rate * 3 / 4).max(self.ceiling / 4);
@@ -583,7 +604,7 @@ impl Renderer {
         } else {
             self.blocked = 0;
             self.rate = (self.rate + written as u64 / 2).min(self.ceiling);
-            self.write_due = now + Duration::from_micros(350);
+            self.write_due = now + Duration::from_micros(if stalled { 540 } else { 180 });
         }
         Ok(())
     }
@@ -626,10 +647,9 @@ impl Renderer {
             let range = y * w..(y + 1) * w;
             let next = &frame.cells[range.clone()];
             let prev = &self.previous.cells[range.clone()];
-            let trailing = next
-                .iter()
-                .rposition(|cell| *cell != BLANK)
-                .map_or(0, |x| x + 1);
+            if next == prev {
+                continue;
+            }
             let mut first = w;
             let mut end = 0;
             for (x, (cell, old)) in next.iter().zip(prev).enumerate() {
@@ -644,6 +664,13 @@ impl Renderer {
             if end == 0 {
                 continue;
             }
+            let trailing = if end - first > 5 {
+                next.iter()
+                    .rposition(|cell| *cell != BLANK)
+                    .map_or(0, |x| x + 1)
+            } else {
+                w
+            };
             let mut x = first;
             let mut cursor = None;
             let row = self.origin.1 + y as u16;
