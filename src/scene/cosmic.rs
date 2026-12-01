@@ -263,8 +263,11 @@ impl Cosmos {
     }
 
     pub fn singularity(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
-        self.background(f, ctx);
-        self.hole.draw(f, ctx, self.camera);
+        self.hole.draw(
+            f,
+            ctx,
+            self.sky.iter().map(|star| (star.x, star.y, star.light)),
+        );
     }
 
     fn rings(&self, f: &mut Frame, p: Point, radius: f32, near: bool, ascii: bool) {
