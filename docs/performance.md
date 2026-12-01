@@ -2,7 +2,9 @@
 
 Tests were run on the Apple Silicon M4 Mac. CPU percentages refer to one logical core. NULL generates states, writes VT transactions, and waits for the terminal emulator to consume them. Completion measures the final byte of a transaction. The emulator's actual presentation timing was unmeasured. Percentiles use monotonic timestamps and 0.1 ms histogram bins.
 
-## Terminal.app with music and pointer movement
+The current build has a separate [V5 Terminal.app report with direct launches, live music and matched ambient pairs](performance-v5.md). The measurements below are from V4 and earlier.
+
+## V4 Terminal.app with music and pointer movement
 
 The user ran the comparison in their normal Terminal.app at 211×49 with CAVA and real system playback. The controlled pair used Mocha in both builds and replayed the same pointer path. It collected 354 and 357 injected pointer events over the measured interval. Recorded input also includes any physical pointer movement. The test used a 4-second warm-up and 12 seconds per build.
 

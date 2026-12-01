@@ -8,6 +8,7 @@ struct Stream {
     length: i32,
     layer: usize,
     key: u32,
+    tones: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +67,7 @@ impl Rain {
                 length,
                 layer,
                 key: self.rng.next(),
+                tones: vec![0; h as usize],
             });
         }
         // A slow, staggered back curtain fills the long quiet stretches. Its
@@ -79,6 +81,7 @@ impl Rain {
                 length,
                 layer: 0,
                 key: self.rng.next(),
+                tones: vec![0; h as usize],
             });
         }
         self.streams.sort_by_key(|s| s.layer);
@@ -123,7 +126,7 @@ impl Rain {
             let phase = (self.tide - stream.x as f32 / f.w as f32).rem_euclid(1.0);
             let front = (1.0 - (phase - 0.5).abs() * 5.5).max(0.0);
             let pulse = front * (mids * 0.62 + self.surge * 0.66);
-            let extra = (front * mids * (f.h / 5) as f32) as i32;
+            let extra = (front * mids * (f.h / 9) as f32) as i32;
             let length = stream.length + extra;
             let local = self.ripple.filter(|point| (point.x - stream.x).abs() <= 34);
             for y in (head - length + 1).max(0)..=head.min(f.h - 1) {
@@ -169,22 +172,70 @@ impl Rain {
                     let falloff = (1.0 - tail).powi(2);
                     (0.07 + falloff * 0.60) * (0.64 + stream.layer as f32 * 0.19)
                 };
+                // Keep the musical crest near each stream head. The low-energy
+                // trail holds a pigment until light crosses a visible step.
+                let crest = (1.0 - age as f32 / (3.0 + stream.layer as f32 * 1.6)).max(0.0);
                 let accent = if gleam > 0.53
                     || leading && (stream.layer == 2 || pulse > 0.38 || treble > 0.55)
                 {
                     4
-                } else if pulse > 0.48 && tail < 0.52 {
+                } else if pulse > 0.48 && crest > 0.12 {
                     2
                 } else {
                     lane
                 };
-                f.put(
-                    stream.x + shift,
-                    y,
-                    glyph,
-                    shade(accent, level + pulse * (0.61 - tail * 0.28) + gleam * 0.60),
-                );
+                let light = (level + pulse * crest * 0.70 + gleam * 0.60).clamp(0.0, 1.0);
+                let last = &mut stream.tones[y as usize];
+                let ink = shade(accent, light);
+                let keep = *last > 0
+                    && (*last - 1) / 12 == (ink - 1) / 12
+                    && (f32::from((*last - 1) % 12) - light * 11.0).abs() < 0.88;
+                if !keep {
+                    *last = ink;
+                }
+                f.put(stream.x + shift, y, glyph, *last);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{audio::Signal, config::Config};
+
+    #[test]
+    fn pointer_bends_streams_locally_and_recovers_after_release() {
+        let mut baseline = Rain::new(47);
+        let mut interactive = Rain::new(47);
+        let config = Config::default();
+        let mut a = Frame::new(110, 34);
+        let mut b = Frame::new(110, 34);
+        let mut disturbed = false;
+        for tick in 0..200 {
+            let mut ctx = SceneFrame {
+                config: &config,
+                audio: Signal::default(),
+                time: tick as f32 / 60.0,
+                dt: 1.0 / 60.0,
+                mouse: None,
+            };
+            a.clear();
+            b.clear();
+            baseline.draw(&mut a, &ctx);
+            if (25..50).contains(&tick) {
+                ctx.mouse = Some((40 + (tick - 25) / 2, 19));
+            }
+            interactive.draw(&mut b, &ctx);
+            if tick < 25 {
+                assert!(a.same_cells(&b));
+            }
+            if (25..70).contains(&tick) {
+                disturbed |= !a.same_cells(&b);
+            }
+        }
+        assert!(disturbed);
+        assert!(interactive.ripple.is_none());
+        assert!(a.same_cells(&b));
     }
 }

@@ -268,27 +268,30 @@ impl Spectrum {
         }
         let newest = (self.head + len - 1) % len;
         let span = (bottom - top) as f32;
-        let layers = (span * 0.35).round().clamp(4.0, 12.0) as usize;
-        // Front-to-back hidden-line removal keeps each ridge legible. A fixed
-        // depth samples fractional history ages as the ring advances at 14 Hz.
+        // A recorded ridge keeps its shape as it travels away. Scroll the
+        // projection between samples instead of morphing every distant peak.
+        let stride = if span < 20.0 { 12 } else { 8 }; // Both divide the 72-sample ring.
         let mut horizon = [i32::MAX; crate::terminal::MAX_COLUMNS];
-        for layer in 0..layers {
-            let z = layer as f32 / (layers - 1) as f32;
-            let age = (z * 65.0 - self.history_timer * 14.0).max(0.0);
-            if age.ceil() as usize >= len {
+        for layer in 0usize..=72 / stride {
+            let live = layer == 0;
+            let age = if live {
+                0
+            } else {
+                newest % stride + (layer - 1) * stride
+            };
+            if age >= len {
                 break;
             }
-            let idx = (newest + len - age as usize) % len;
-            let older = (idx + len - 1) % len;
-            let bands: [f32; BANDS] = std::array::from_fn(|i| {
-                let a = self.history[idx][i] as f32;
-                (a + (self.history[older][i] as f32 - a) * age.fract()) / 255.0
-            });
+            let z = if live {
+                0.0
+            } else {
+                (age as f32 + self.history_timer * 14.0) / 72.0
+            };
+            let bands = self.history[(newest + len - age) % len].map(|v| f32::from(v) / 255.0);
             let scale = 1.0 / (1.0 + 1.45 * z);
             let width = (f.w as f32 * 0.86 * scale).max(2.0) as i32;
             let left = (f.w - width) / 2 - (f.w as f32 * z * 0.045) as i32;
             let base = top as f32 + span * (0.23 + 0.72 * scale.powi(2));
-            let live = layer == 0;
             let mut previous = None;
             for x in 0..width {
                 let pos = x as f32 / (width - 1) as f32;
@@ -303,7 +306,7 @@ impl Spectrum {
                 let slope = (prev - y).clamp(-3, 3) as f32;
                 let height = (floor * 2.0) as i32 - crest;
                 let bottom_face = if live {
-                    crest + height.clamp(0, 7)
+                    crest + height.clamp(0, 4)
                 } else {
                     (floor * 2.0) as i32
                 };
@@ -319,12 +322,12 @@ impl Spectrum {
                         if offset <= 1 {
                             0.88 + amp * 0.12
                         } else {
-                            0.36 * (1.0 - offset as f32 / 8.0)
+                            if offset <= 2 { 0.34 } else { 0.15 }
                         }
                     } else if offset == 0 {
-                        0.21 + distance * 0.28 + amp * 0.13
+                        0.20 + distance * 0.31 + amp * 0.08
                     } else {
-                        (0.07 + distance * 0.12 + slope * 0.025 + amp * 0.12).max(0.045)
+                        0.075 + distance * 0.12 + if slope > 0.0 { 0.065 } else { 0.0 }
                     };
                     let ink = if live || ctx.config.spectrum_color != SpectrumColor::Frequency {
                         color(ctx, pos, amp, light, usize::from(!live))

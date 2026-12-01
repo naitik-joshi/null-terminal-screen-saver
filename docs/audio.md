@@ -25,7 +25,7 @@ In the authorized Terminal.app tab with music playing, run `./target/release/nul
 
 ## Verification
 
-Native Terminal.app tests with CAVA 1.0.0 recorded the backend active during Spectrum and Inferno. Runtime telemetry confirmed audio presence for the full measured portion of the follow-up. The automation runner itself does not have the Terminal.app recording permission. Automated checks use installed CAVA over a private FIFO with synthetic PCM. Separately, deterministic band fixtures exercise all eight scenes, all palettes, and the Spectrum style controls. Those fixture runs do not represent real music playback in the other scenes.
+CAVA 1.0.0 registered real system playback in all eight scenes in direct Terminal.app tests. All five Spectrum styles also received live bands. The recordings store only visual terminal output. The private FIFO test separately checks two known tones and silence, and the subprocess fixture covers cleanup when toggling audio. [V5 playback measurements](performance-v5.md)
 
 ```sh
 python3 scripts/cava_fifo.py

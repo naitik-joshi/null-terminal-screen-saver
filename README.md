@@ -1,10 +1,10 @@
 # NULL
 
-An audio-reactive terminal screensaver with eight scenes, six flagship palettes, and optional clocks. It starts in Identity with the Acid palette. The default scene cycle advances every 30 seconds.
+An audio-reactive terminal screensaver with eight scenes, six flagship palettes, and optional clocks. Fresh profiles open in **Spectrum / Ribbon** with Mocha Dark. Scenes cycle every 45 seconds, with 20 seconds per internal variant. Showcase lets each Spectrum style and Dimension object finish its turn.
 
-![Identity after its visual redesign](docs/images/identity.png)
+![Eight live terminal compositions](docs/images/scenes.png)
 
-[Identity before](docs/images/identity-before.png) · [All eight scenes](docs/images/scenes.png) · [Flagship palettes](docs/images/flagship-palettes.png) · [Clock faces](docs/images/clock-styles.png)
+[Identity before the seam fix](docs/images/v5-identity-before.png) · [After the fix](docs/images/v5-identity-after.png) · [Flagship palettes](docs/images/flagship-palettes.png) · [Clock faces](docs/images/clock-styles.png)
 
 ## Run
 
@@ -32,12 +32,12 @@ Use `cargo install --path . --locked` to put `null` on PATH. On Windows, use `ta
 | **Rain** | Three depths of falling glyphs, traveling musical fronts, and a ripple that deflects nearby streams as the pointer moves. | [Rain](docs/recordings/rain.cast) |
 | **Inferno** | Interpolated heat, two-tone flames, sparks, and local turbulence under the pointer. | [Inferno](docs/recordings/inferno.cast) |
 | **Dimension** | Sub-cell shading on the torus and sphere, plus the existing wireframe cube. | [Dimension](docs/recordings/dimension.cast) |
-| **Spectrum** | Mirror, Bars, Radial, Ribbon, and Waterfall. Frequency, amplitude, single-color, and rainbow color modes remain available. | [Spectrum](docs/recordings/spectrum.cast) |
-| **Orbit** | A shaded sun, six orbiting planets, rings, and moons. | [Orbit](docs/recordings/orbit.cast) |
-| **Galaxy** | A rotating three-arm spiral with layered dust and a bright nucleus. | [Galaxy](docs/recordings/galaxy.cast) |
-| **Singularity** | A dark silhouette surrounded by bent light, a luminous disk, and orbiting particles. | [Singularity](docs/recordings/singularity.cast) |
+| **Spectrum** | Mirror, Bars, Ribbon, Halo, and Terrain. In Terrain the bright front ridge follows the current spectrum from bass (left) to treble (right). The dimmer slopes behind it preserve recent sound. | [Halo](docs/recordings/halo.cast) · [Terrain](docs/recordings/terrain.cast) |
+| **Orbit** | Six sunlit planets, cloud bands, moons and a belt of asteroids move through a layered star field. | [Orbit](docs/recordings/orbit.cast) |
+| **Galaxy** | A rotating spiral with dark dust lanes and star clusters embedded in its luminous arms. | [Galaxy](docs/recordings/galaxy.cast) |
+| **Singularity** | A dark central shadow, a thin edge-on accretion disk, and a bright image of its far side bent over the shadow. | [Singularity](docs/recordings/singularity.cast) |
 
-`null hyperspace` still opens Singularity. Old `scene = "hyperspace"` settings load as Singularity. The captures replay real terminal output. Rain and Spectrum use synthetic frequency bands in the recordings. Play a recording with `asciinema play docs/recordings/identity.cast`. [All five Spectrum styles](docs/images/spectrum-styles.png)
+`null hyperspace` still opens Singularity. Old `scene = "hyperspace"` settings load as Singularity. The captures replay actual terminal output. Terrain was recorded with system music playing. Halo and the five-style contact sheet use repeatable test bands. The legacy names `radial` and `waterfall` select Halo and Terrain in the CLI and TOML. Play a recording with `asciinema play docs/recordings/terrain.cast`. [All five Spectrum styles](docs/images/spectrum-styles.png) · [Terrain before](docs/images/terrain-before.png) · [Terrain after](docs/images/terrain.png) · [Singularity before](docs/images/singularity-before.png) · [Singularity after](docs/images/singularity.png)
 
 ## Controls
 
@@ -69,21 +69,47 @@ Clock, date, battery, weather, HUD, and draw-rate information are independently 
 Use `null doctor` to find the settings file. `NULL_CONFIG` selects a separate file. Command-line choices apply to the current session. Updates preserve existing explicit settings.
 
 ```toml
-scene = "identity"
-theme = "acid"
-extended_palettes = false
+scene = "spectrum"
+theme = "mocha-dark"
 fps = "smooth"
+intensity = 80
+spectrum = "ribbon"
+spectrum_color = "frequency"
+spectrum_palette = "global"
+dimension = "auto"
 cycle = true
-cycle_seconds = 30
+cycle_seconds = 45
 variant_cycle = true
-variant_seconds = 10
-showcase = false
+variant_seconds = 20
+showcase = true
+shuffle = false
+extended_palettes = false
 audio = true
+audio_setup = false
+sensitivity = 100
 mouse = true
-clock = false
-clock_style = "compact"
+exit_on_input = false
+ascii = false
+clock = true
+clock_style = "large"
+clock_format = "hour12"
+clock_seconds = true
+date_style = "weekday"
+information_layout = "auto"
 weather = false
-show_fps = false
+weather_location = ""
+weather_unit = "celsius"
+battery = false
+hud = false
+show_fps = true
+
+[identity]
+text = "NULL"
+subtitle = ""
+secondary = ""
+layout = "auto"
+visible = true
+date = true
 ```
 
 ```sh
@@ -94,6 +120,6 @@ cargo build --release --locked
 python3 scripts/terminal_check.py
 ```
 
-Terminal.app measurements distinguish scene generation, completed terminal draws, and physical presentation. The optional draw-rate HUD measures completed writes. [Performance and known limits](docs/performance.md)
+Terminal.app measurements distinguish scene generation, completed terminal draws, and physical presentation. The optional draw-rate HUD measures completed writes. [V5 performance and known limits](docs/performance-v5.md)
 
 Identity draws on the portfolio's timed reveal and uses Space Grotesk glyph masks. [Portfolio](https://naitikjoshi.com.np/) · [Font notice](docs/licenses/space-grotesk.txt) · [MIT license](LICENSE)
