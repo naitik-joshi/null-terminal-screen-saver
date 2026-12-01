@@ -1,7 +1,9 @@
 mod cosmic;
 mod dimension;
+mod galaxy;
 mod inferno;
 mod rain;
+mod singularity;
 mod spectrum;
 
 use crate::{
