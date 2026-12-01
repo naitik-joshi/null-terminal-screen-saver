@@ -87,7 +87,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
 
     loop {
         #[cfg(unix)]
-        if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+        if shutdown.load(std::sync::atomic::Ordering::Relaxed) || crate::terminal::input_closed() {
             break;
         }
         let now = Instant::now();

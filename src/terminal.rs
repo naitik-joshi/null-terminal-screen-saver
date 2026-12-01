@@ -196,8 +196,64 @@ fn half_cell(upper: u8, lower: u8) -> Cell {
     }
 }
 
+#[cfg(unix)]
+pub fn input_closed() -> bool {
+    let mut tty = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: 0,
+        revents: 0,
+    };
+    // End a disconnected session even when the terminal sent no SIGHUP.
+    (unsafe { libc::poll(&mut tty, 1, 0) > 0 })
+        && tty.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
+#[cfg(unix)]
+struct InputMode {
+    flags: libc::c_int,
+    original: libc::termios,
+}
+
+#[cfg(unix)]
+impl InputMode {
+    fn enable() -> io::Result<Self> {
+        let fd = libc::STDIN_FILENO;
+        let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
+        if unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // A split event must not block Crossterm's follow-up read.
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            flags,
+            original: unsafe { original.assume_init() },
+        })
+    }
+
+    fn restore(&self) {
+        // Drop any queued mouse input without waiting for tty output to drain.
+        let fd = libc::STDIN_FILENO;
+        unsafe {
+            libc::tcflush(fd, libc::TCIFLUSH);
+            libc::tcsetattr(fd, libc::TCSANOW, &self.original);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for InputMode {
+    fn drop(&mut self) {
+        unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, self.flags) };
+    }
+}
+
 pub struct Terminal {
     output: Output,
+    #[cfg(unix)]
+    _input_mode: InputMode,
     wanted_mouse: bool,
     used_mouse: bool,
     sent_mouse: Option<bool>,
@@ -210,10 +266,16 @@ impl Terminal {
     pub fn enter() -> io::Result<Self> {
         #[cfg(windows)]
         let output_mode = OutputMode::enable()?;
+        // Open output after input so their flag guards unwind in reverse
+        // order if the descriptors share the shell's open file description.
+        #[cfg(unix)]
+        let input_mode = InputMode::enable()?;
         let output = Output::open()?;
         terminal::enable_raw_mode()?;
         let session = Self {
             output,
+            #[cfg(unix)]
+            _input_mode: input_mode,
             wanted_mouse: false,
             used_mouse: false,
             sent_mouse: Some(false),
@@ -253,7 +315,6 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = terminal::disable_raw_mode();
         // CAN discards an escape sequence that may have been cut short by an aborted frame.
         let mut restore = vec![0x18];
         if sync_supported() {
@@ -280,6 +341,9 @@ impl Drop for Terminal {
                 let _ = self.output.complete(&restore, Duration::from_millis(45));
             }
         }
+        let _ = terminal::disable_raw_mode();
+        #[cfg(unix)]
+        self._input_mode.restore();
     }
 }
 

@@ -377,10 +377,10 @@ impl<T: Read + std::os::fd::AsRawFd> Read for CapturePipe<T> {
     }
 }
 
-fn capture_pipe<T: Read + Send>(pipe: T, stop: Arc<AtomicBool>) -> impl Read + Send
-where
-    T: CaptureHandle,
-{
+fn capture_pipe<T: Read + Send + CaptureHandle>(
+    pipe: T,
+    stop: Arc<AtomicBool>,
+) -> impl Read + Send {
     #[cfg(unix)]
     return CapturePipe(pipe, stop, false);
     #[cfg(windows)]

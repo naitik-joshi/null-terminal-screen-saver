@@ -28,6 +28,7 @@ class Session:
         self.master, self.slave = pty.openpty()
         self.size(width, height)
         self.saved_attributes = termios.tcgetattr(self.slave)
+        self.saved_flags = fcntl.fcntl(self.slave, fcntl.F_GETFL)
         self.process = subprocess.Popen(
             [str(binary), *args],
             stdin=self.slave, stdout=self.slave, stderr=self.slave, env=env,
@@ -72,6 +73,7 @@ class Session:
         assert b"\x1b[?25h" in output
         assert self.process.wait(timeout=2) == 0
         assert termios.tcgetattr(self.slave) == self.saved_attributes
+        assert fcntl.fcntl(self.slave, fcntl.F_GETFL) == self.saved_flags
         return output
 
 
@@ -304,6 +306,51 @@ def check_shutdown(binary, env, work, config):
                     pass
 
 
+def check_interactive_shell(binary, env):
+    command = (
+        '"$NULL_TEST_BINARY" rain --no-audio; status=$?; '
+        "printf '\\nNULL returned %s\\n' \"$status\"; "
+        "read -r line; printf 'Shell received %s\\n' \"$line\""
+    )
+    for key in (b"q", b"\x03"):
+        with Session(Path("/bin/sh"), ["-i", "-c", command],
+                     dict(env, NULL_TEST_BINARY=str(binary))) as shell:
+            shell.until(ENTER)
+            shell.send(key)
+            output = shell.until(b"NULL returned 0")
+            assert LEAVE in output and b"\x1b[?25h" in output
+            assert termios.tcgetattr(shell.slave) == shell.saved_attributes
+            shell.send(b"ready\n")
+            shell.until(b"Shell received ready")
+            assert shell.process.wait(timeout=1) == 0
+
+
+def check_terminal_close(binary, env):
+    pid, master = pty.fork()
+    if pid == 0:
+        os.execve(binary, [str(binary), "inferno", "--no-audio"], env)
+    try:
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 49, 211, 0, 0))
+        ready = bytearray()
+        deadline = time.monotonic() + 2
+        while ENTER not in ready and time.monotonic() < deadline:
+            if select.select([master], [], [], 0.05)[0]:
+                ready.extend(os.read(master, 65536))
+        assert ENTER in ready
+    finally:
+        os.close(master)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        child, status = os.waitpid(pid, os.WNOHANG)
+        if child:
+            assert os.WIFEXITED(status) or os.WTERMSIG(status) == signal.SIGHUP
+            return
+        time.sleep(0.02)
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    raise AssertionError("NULL remained alive after its controlling terminal closed")
+
+
 def check_weather(binary, env, work, config):
     calls = work / "curl-calls"
     curl = work / "curl"
@@ -346,10 +393,12 @@ def main():
         check_settings(binary, env, config)
         check_audio(binary, env, work, config)
         check_shutdown(binary, env, work, config)
+        check_interactive_shell(binary, env)
+        check_terminal_close(binary, env)
         check_weather(binary, env, work, config)
         result = subprocess.run([binary, "--no-audio"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
         assert result.returncode != 0 and not result.stdout and b"interactive terminal" in result.stderr
-    print("Passed eight scenes, fullscreen backpressure, signals, settings save/cancel/reset, audio state and cleanup, weather consent and cache, and non-interactive launch.")
+    print("Passed eight scenes, fullscreen backpressure, signals, settings save/cancel/reset, live/simulated audio, audio cleanup, shell return, weather consent and cache, and non-interactive launch.")
 
 
 if __name__ == "__main__":
