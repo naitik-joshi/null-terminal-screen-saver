@@ -163,7 +163,12 @@ def sample(binary, work, scene, fps, size, audio, args):
         next_pointer = started
         while True:
             now = time.monotonic()
-            if measured_from is None and (interrupted or now - started >= args.warmup):
+            if quit_at is None and app.process.poll() is not None:
+                raise RuntimeError(f"{scene} exited before completing its sample")
+            if scene in SCENES and first_frame is None and now-started > 15:
+                raise RuntimeError(f"{scene} produced no painted frame in 15 seconds")
+            if measured_from is None and (interrupted or (first_frame is not None or scene not in SCENES)
+                    and now - started >= args.warmup + (first_frame or 0)/1000):
                 cava = pid_of("cava", app.process.pid) if audio else None
                 start = counters(args.emulator_pid, args.windowserver_pid, app.process.pid, cava)
                 measured_from = time.monotonic()
@@ -281,6 +286,21 @@ def optional_pid(text):
     return pid
 
 
+def benchmark_config(audio):
+    return """cycle = false
+variant_cycle = false
+intensity = 80
+theme = "mocha-dark"
+spectrum = "ribbon"
+spectrum_color = "frequency"
+clock = true
+clock_style = "large"
+clock_format = "hour12"
+clock_seconds = true
+show_fps = true
+""" + ("audio_setup = true\n" if audio else "") + "[identity]\ndate = true\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release/null"))
@@ -293,7 +313,7 @@ def main():
     parser.add_argument("--grid", action="append", type=grid)
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--emulator-pid", type=optional_pid, help="override terminal process detection")
-    parser.add_argument("--pointer-sweep", action="store_true", help="replay a repeatable mouse path in Inferno")
+    parser.add_argument("--pointer-sweep", action="store_true", help="replay a repeatable mouse path through the scene")
     parser.add_argument("--gpu", action="store_true", help="sample readable macOS GPU counters")
     parser.add_argument("--indexed", action="store_true", help="compare with 256-color escape sequences")
     parser.add_argument("--audio", action="store_true")
@@ -319,7 +339,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="null-benchmark-") as folder:
         work = Path(folder)
-        (work / "config.toml").write_text("cycle = false\nvariant_cycle = false\nintensity = 80\ntheme = 'mocha-dark'\nspectrum = 'ribbon'\nspectrum_color = 'frequency'\nclock = true\nclock_style = 'large'\nclock_format = 'hour12'\nclock_seconds = true\nshow_fps = true\n" + ("audio_setup = true\n" if args.audio else "") + "[identity]\ndate = true\n")
+        (work / "config.toml").write_text(benchmark_config(args.audio))
         baseline = idle(args, grids[0]) if args.visible else {}
         rows = []
         for label, binary in [("before", args.before), ("current", args.binary)]:

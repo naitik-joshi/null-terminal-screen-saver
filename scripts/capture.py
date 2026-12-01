@@ -23,7 +23,7 @@ BACKDROP = re.compile(rb"\x1b\[48;2;(\d+);(\d+);(\d+)m")
 
 
 def screen_from(binary, scene, dimensions, seconds, palette=None, recording=None,
-                style=None, fixture=False, clock_style=None):
+                style=None, fixture=False, clock_style=None, system_audio=False):
     width, height = dimensions
     screen = pyte.Screen(width, height)
     stream = pyte.ByteStream(screen)
@@ -31,7 +31,7 @@ def screen_from(binary, scene, dimensions, seconds, palette=None, recording=None
     color = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
     color.pop("NO_COLOR", None)
     marks = [dict(version=2, width=width, height=height, env={"TERM": color["TERM"]})]
-    flags = [scene, "--audio-setup" if fixture else "--no-audio"]
+    flags = [scene, "--audio-setup" if fixture or system_audio else "--no-audio"]
     if style:
         flags += ["--style", style, "--spectrum-color", "frequency"]
     if clock_style:
@@ -139,10 +139,14 @@ def main():
     p.add_argument("--clock-style", choices=("compact", "large", "flip", "analog", "retro-digital", "outline"))
     p.add_argument("--spectrum-styles", action="store_true",
                    help="capture all Spectrum styles with clearly synthetic frequency input")
-    p.add_argument("--fixture-bands", action="store_true",
+    audio = p.add_mutually_exclusive_group()
+    audio.add_argument("--system-audio", action="store_true", help="visualize real playback through the configured CAVA backend")
+    audio.add_argument("--fixture-bands", action="store_true",
                    help="use deterministic test bands instead of system playback")
     p.add_argument("output", type=Path)
     args = p.parse_args()
+    if args.system_audio and args.spectrum_styles:
+        p.error("--spectrum-styles uses fixture bands; choose a single style for real playback")
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
     if args.sheet or args.spectrum_styles:
@@ -151,7 +155,7 @@ def main():
                  args.grid, args.seconds, args.palette,
                  style=None if args.sheet else label,
                  fixture=args.spectrum_styles or args.fixture_bands,
-                 clock_style=args.clock_style), args.font, 10)
+                 clock_style=args.clock_style, system_audio=args.system_audio), args.font, 10)
                  for label in headings]
         w, h = tiles[0].size
         gutter = 8
@@ -167,7 +171,7 @@ def main():
             image.paste(tile, (x, y + label_h))
     else:
         image = as_image(screen_from(args.binary, args.scene, args.grid, args.seconds, args.palette,
-                                     args.cast, args.style, args.fixture_bands, args.clock_style), args.font, 13)
+                                     args.cast, args.style, args.fixture_bands, args.clock_style, args.system_audio), args.font, 13)
     image.save(args.output, optimize=True)
 
 

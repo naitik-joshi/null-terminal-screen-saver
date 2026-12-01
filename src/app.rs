@@ -113,10 +113,10 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         let playing = !paused && !help;
         let opted_in =
             saved.weather && config.weather && saved.weather_location == config.weather_location;
-        if info.update(now, &config, opted_in) {
+        if info.update(now, &config, opted_in) && !playing {
             dirty = true;
         }
-        if notice.expire(now) {
+        if notice.expire(now) && !playing {
             dirty = true;
         }
         // Compose against wall time. While VT bytes drain, keep only the latest

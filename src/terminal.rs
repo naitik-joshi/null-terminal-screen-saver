@@ -514,6 +514,7 @@ pub struct Renderer {
     credit_at: Instant,
     write_due: Instant,
     blocked: u8,
+    painting: bool,
     pub stats: Transport,
 }
 
@@ -533,6 +534,7 @@ impl Renderer {
             credit_at: Instant::now(),
             write_due: Instant::now(),
             blocked: 0,
+            painting: false,
             stats: Transport::default(),
         }
     }
@@ -592,7 +594,7 @@ impl Renderer {
         self.offset += written;
         self.credit -= written as f64;
         self.stats.bytes += written as u64;
-        if self.offset == self.bytes.len() {
+        if self.painting && self.offset == self.bytes.len() {
             self.stats.completed += 1;
             self.stats.last_complete = Some(Instant::now());
         }
@@ -626,10 +628,12 @@ impl Renderer {
         debug_assert_eq!(self.offset, self.bytes.len());
         self.bytes.clear();
         terminal.encode_mouse(&mut self.bytes);
+        let controls = self.bytes.len();
         self.encode(frame, colors);
+        let bytes = self.bytes.len() - controls;
+        self.painting = bytes > 0;
         self.offset = 0;
         self.write_due = now;
-        let bytes = self.bytes.len();
         self.pump(terminal, now)?;
         Ok(bytes)
     }
