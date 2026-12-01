@@ -1,6 +1,9 @@
 use super::{Rng, SceneFrame, hash};
 use crate::{terminal::Frame, theme::shade};
 
+// Rain's simulation uses row units on both axes.
+const CELL_WIDTH: f32 = 0.52;
+
 struct Stream {
     x: i32,
     y: f32,
@@ -9,13 +12,104 @@ struct Stream {
     layer: usize,
     key: u32,
     tones: Vec<u8>,
+    trail: Vec<f32>,
+    motion: Option<Motion>,
 }
 
 #[derive(Clone, Copy)]
-struct Ripple {
-    x: i32,
-    y: i32,
-    age: f32,
+struct Motion {
+    offset: f32,
+    vx: f32,
+    vy: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Obstacle {
+    x: f32,
+    y: f32,
+    radius: f32,
+}
+
+impl Stream {
+    fn advance(&mut self, dt: f32, fall: f32, obstacle: Option<Obstacle>) {
+        let lane = self.x as f32 * CELL_WIDTH;
+        let old = self.y;
+        let old_offset = self.motion.map_or(0.0, |motion| motion.offset);
+        let obstacle = obstacle.filter(|disc| {
+            self.layer != 0
+                && (lane + old_offset - disc.x).abs() < disc.radius + 1.5
+                && self.y >= disc.y - disc.radius - fall * dt - 1.2
+                && self.y <= disc.y + disc.radius + 1.1
+        });
+
+        if obstacle.is_some() || self.motion.is_some() {
+            let motion = self.motion.get_or_insert(Motion {
+                offset: 0.0,
+                vx: 0.0,
+                vy: fall,
+            });
+            let steps = (dt * 100.0).ceil().max(1.0) as u32;
+            let step = dt / steps as f32;
+            for _ in 0..steps {
+                motion.vy += (fall - motion.vy) * step * 5.6;
+                if obstacle.is_none() {
+                    // Drag removes lateral momentum and a weak restoring force
+                    // guides the head back to its column downstream.
+                    motion.vx -= (motion.vx * 3.3 + motion.offset * 2.1) * step;
+                } else {
+                    motion.vx *= 1.0 - step * 1.05;
+                }
+                let mut x = lane + motion.offset + motion.vx * step;
+                let mut y = self.y + motion.vy * step;
+                if let Some(disc) = obstacle {
+                    let mut dx = x - disc.x;
+                    let dy = y - disc.y;
+                    // A tiny initial bias separates the two flows at the apex.
+                    if dy < 0.0 && dx.abs() < 0.13 {
+                        dx = if self.key & 1 == 0 { -0.13 } else { 0.13 };
+                    }
+                    let distance2 = dx * dx + dy * dy;
+                    if distance2 < disc.radius * disc.radius {
+                        let (nx, ny) = if distance2 > 0.0001 {
+                            let inverse = distance2.sqrt().recip();
+                            (dx * inverse, dy * inverse)
+                        } else {
+                            (1.0, 0.0)
+                        };
+                        x = disc.x + nx * disc.radius;
+                        y = disc.y + ny * disc.radius;
+                        let toward = (motion.vx * nx + motion.vy * ny).min(0.0);
+                        motion.vx -= nx * toward;
+                        motion.vy -= ny * toward;
+                        // Gravity along the circle accelerates the sliding head
+                        // away from the stagnation point without a random kick.
+                        motion.vx -= nx * ny * fall * step * 4.1;
+                    }
+                }
+                motion.offset = x - lane;
+                self.y = y;
+            }
+            if obstacle.is_none()
+                && motion.offset.abs() < 0.07
+                && motion.vx.abs() < 0.20
+                && (motion.vy - fall).abs() < 0.30
+            {
+                self.motion = None;
+            }
+        } else {
+            self.y += dt * fall;
+        }
+        let offset = self.motion.map_or(0.0, |motion| motion.offset);
+        let first = (old.floor() as i32 + 1).max(0);
+        let last = (self.y.floor() as i32).min(self.trail.len() as i32 - 1);
+        if first <= last {
+            let inv = (self.y - old).recip();
+            for row in first..=last {
+                self.trail[row as usize] =
+                    (old_offset + (offset - old_offset) * (row as f32 - old) * inv) / CELL_WIDTH;
+            }
+        }
+    }
 }
 
 pub struct Rain {
@@ -24,8 +118,6 @@ pub struct Rain {
     rng: Rng,
     surge: f32,
     tide: f32,
-    pointer: Option<(i32, i32)>,
-    ripple: Option<Ripple>,
 }
 
 impl Rain {
@@ -36,8 +128,6 @@ impl Rain {
             rng: Rng::new(seed),
             surge: 0.0,
             tide: 0.0,
-            pointer: None,
-            ripple: None,
         }
     }
 
@@ -68,6 +158,8 @@ impl Rain {
                 layer,
                 key: self.rng.next(),
                 tones: vec![0; h as usize],
+                trail: vec![0.0; h as usize],
+                motion: None,
             });
         }
         // A slow, staggered back curtain fills the long quiet stretches. Its
@@ -82,6 +174,8 @@ impl Rain {
                 layer: 0,
                 key: self.rng.next(),
                 tones: vec![0; h as usize],
+                trail: vec![0.0; h as usize],
+                motion: None,
             });
         }
         self.streams.sort_by_key(|s| s.layer);
@@ -99,26 +193,21 @@ impl Rain {
             .max(ctx.audio.beat * 1.45)
             .clamp(0.0, 1.0);
         self.tide = (self.tide + ctx.dt * (0.34 + bass * 0.82)) % 1.0;
-        if ctx.mouse != self.pointer {
-            self.pointer = ctx.mouse;
-            if let Some((x, y)) = ctx.mouse {
-                self.ripple = Some(Ripple { x, y, age: 0.0 });
-            }
-        }
-        if let Some(ripple) = &mut self.ripple {
-            ripple.age += ctx.dt;
-            if ripple.age > 1.25 {
-                self.ripple = None;
-            }
-        }
+        let obstacle = ctx.mouse.map(|(x, y)| Obstacle {
+            x: x as f32 * CELL_WIDTH,
+            y: y as f32,
+            radius: (f.h as f32 * 0.106).clamp(2.65, 5.5),
+        });
         let speed = 0.68 + intensity * 0.85 + bass * 1.65 + self.surge * 0.72;
         let characters: [&[u8]; 3] = [b".:10+234", b"01KX7894<>", b"@M00127HX[{}]"];
         let shimmer = (ctx.time * 2.0) as u32;
         for stream in &mut self.streams {
-            stream.y += ctx.dt * stream.speed * speed;
+            stream.advance(ctx.dt, stream.speed * speed, obstacle);
             if stream.y as i32 - stream.length > f.h {
                 stream.y = -self.rng.unit() * (f.h as f32 * 0.41 + 3.0);
                 stream.key = self.rng.next();
+                stream.trail.fill(0.0);
+                stream.motion = None;
             }
             let head = stream.y.floor() as i32;
             let lane = usize::from(stream.layer < 2);
@@ -128,7 +217,6 @@ impl Rain {
             let pulse = front * (mids * 0.62 + self.surge * 0.66);
             let extra = (front * mids * (f.h / 9) as f32) as i32;
             let length = stream.length + extra;
-            let local = self.ripple.filter(|point| (point.x - stream.x).abs() <= 34);
             for y in (head - length + 1).max(0)..=head.min(f.h - 1) {
                 let age = head - y;
                 let tail = age as f32 / length as f32;
@@ -138,21 +226,15 @@ impl Rain {
                 {
                     continue;
                 }
-                let mut shift = 0;
-                let mut gleam = 0.0;
-                if let Some(point) = local {
-                    let x = (stream.x - point.x).abs() as f32 * 0.6;
-                    let dy = (y - point.y) as f32;
-                    let dist = (x * x + dy * dy).sqrt();
-                    let decay = 1.0 - point.age / 1.25;
-                    let wave = (1.0 - (dist - point.age * 17.0).abs() * 0.32).max(0.0);
-                    let pocket = (1.0 - dist / 10.0).max(0.0);
-                    gleam = (wave * 0.78 + pocket * 0.66).min(1.0) * decay;
-                    let bend =
-                        (pocket * 8.5 + wave * 3.2) * decay * (0.64 + stream.layer as f32 * 0.28);
-                    shift = bend.round() as i32 * if stream.x < point.x { -1 } else { 1 };
-                }
                 let leading = age == 0;
+                let bend = if leading {
+                    stream
+                        .motion
+                        .map_or(0.0, |motion| motion.offset / CELL_WIDTH)
+                } else {
+                    stream.trail[y as usize]
+                };
+                let gleam = (bend.abs() * 0.12).min(0.72) * (1.0 - tail * 0.65);
                 let change = treble > 0.23 && pulse > 0.25 && grain % 11 == shimmer % 11;
                 let key = if change { hash(grain ^ shimmer) } else { grain };
                 let glyph = if leading && stream.layer == 2 && !ctx.config.ascii {
@@ -175,7 +257,7 @@ impl Rain {
                 // Keep the musical crest near each stream head. The low-energy
                 // trail holds a pigment until light crosses a visible step.
                 let crest = (1.0 - age as f32 / (3.0 + stream.layer as f32 * 1.6)).max(0.0);
-                let accent = if gleam > 0.53
+                let accent = if gleam > 0.49
                     || leading && (stream.layer == 2 || pulse > 0.38 || treble > 0.55)
                 {
                     4
@@ -193,7 +275,7 @@ impl Rain {
                 if !keep {
                     *last = ink;
                 }
-                f.put(stream.x + shift, y, glyph, *last);
+                f.put(stream.x + bend.round() as i32, y, glyph, *last);
             }
         }
     }
@@ -212,7 +294,7 @@ mod tests {
         let mut a = Frame::new(110, 34);
         let mut b = Frame::new(110, 34);
         let mut disturbed = false;
-        for tick in 0..200 {
+        for tick in 0..360 {
             let mut ctx = SceneFrame {
                 config: &config,
                 audio: Signal::default(),
@@ -235,7 +317,42 @@ mod tests {
             }
         }
         assert!(disturbed);
-        assert!(interactive.ripple.is_none());
-        assert!(a.same_cells(&b));
+        assert!(
+            interactive
+                .streams
+                .iter()
+                .all(|stream| stream.motion.is_none())
+        );
+    }
+
+    #[test]
+    fn stream_slides_around_the_circle_and_records_its_wake() {
+        let mut stream = Stream {
+            x: 21,
+            y: 0.0,
+            speed: 12.0,
+            length: 20,
+            layer: 2,
+            key: 1,
+            tones: vec![0; 60],
+            trail: vec![0.0; 60],
+            motion: None,
+        };
+        let obstacle = Obstacle {
+            x: 20.0 * CELL_WIDTH,
+            y: 12.0,
+            radius: 4.0,
+        };
+        for _ in 0..210 {
+            stream.advance(1.0 / 60.0, 12.0, Some(obstacle));
+            if let Some(motion) = stream.motion {
+                let x = stream.x as f32 * CELL_WIDTH + motion.offset - obstacle.x;
+                let y = stream.y - obstacle.y;
+                assert!(x * x + y * y >= 15.99);
+            }
+        }
+        assert!(stream.y > 22.0);
+        assert!(stream.trail[12].abs() > 4.0);
+        assert!(stream.trail[8].abs() < stream.trail[12].abs());
     }
 }
