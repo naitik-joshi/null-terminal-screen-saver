@@ -20,6 +20,7 @@ pub struct Spectrum {
     head: usize,
     history_timer: f32,
     history_at: Option<f32>,
+    lit_history: usize,
 }
 
 impl Spectrum {
@@ -32,6 +33,9 @@ impl Spectrum {
             let source = ctx.audio.bands[index] * (0.68 + intensity * 0.44) * presence;
             let weight = if source >= *value { attack } else { release };
             *value += (source - *value) * weight;
+            if source < 0.002 && *value < 0.003 {
+                *value = 0.0;
+            }
             self.peaks[index] = (self.peaks[index] - ctx.dt * 0.43).max(*value);
         }
 
@@ -43,20 +47,27 @@ impl Spectrum {
                 self.history.clear();
                 self.head = 0;
                 self.history_timer = 0.0;
+                self.lit_history = 0;
             }
             self.history_at = Some(ctx.time);
-            self.history_timer += ctx.dt;
-            if self.history_timer >= 1.0 / 14.0 || self.history.is_empty() {
-                self.history_timer %= 1.0 / 14.0;
-                let values = self
-                    .values
-                    .map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8);
-                if self.history.len() < 72 {
-                    self.history.push(values);
-                } else {
-                    self.history[self.head] = values;
+            if self.lit_history > 0 || self.values.iter().any(|&v| v >= 1.0 / 255.0) {
+                const PERIOD: f32 = 1.0 / 14.0;
+                self.history_timer += ctx.dt;
+                if self.history_timer >= PERIOD || self.history.is_empty() {
+                    self.history_timer %= PERIOD;
+                    let values = self
+                        .values
+                        .map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8);
+                    self.lit_history += usize::from(values.iter().any(|&v| v > 0));
+                    if self.history.len() < 72 {
+                        self.history.push(values);
+                    } else {
+                        self.lit_history -=
+                            usize::from(self.history[self.head].iter().any(|&v| v > 0));
+                        self.history[self.head] = values;
+                    }
+                    self.head = (self.head + 1) % 72;
                 }
-                self.head = (self.head + 1) % 72;
             }
         } else {
             self.history_at = None;
@@ -69,17 +80,17 @@ impl Spectrum {
         };
         let bottom = frame.h - 3;
         if bottom > top && frame.w > 7 {
-            if presence < 0.11 {
-                self.standby(frame, ctx, top, bottom);
-            } else {
-                match ctx.config.spectrum {
-                    SpectrumStyle::Halo if frame.w >= 32 && bottom - top >= 10 => {
-                        self.halo(frame, ctx, top, bottom);
+            match ctx.config.spectrum {
+                SpectrumStyle::Halo => self.halo(frame, ctx, top, bottom),
+                SpectrumStyle::Ribbon => self.ribbon(frame, ctx, top, bottom),
+                SpectrumStyle::Terrain => {
+                    if self.lit_history == 0 {
+                        Self::terrain_grid(frame, ctx, top, bottom);
+                    } else {
+                        self.terrain(frame, ctx, top, bottom);
                     }
-                    SpectrumStyle::Ribbon => self.ribbon(frame, ctx, top, bottom),
-                    SpectrumStyle::Terrain => self.terrain(frame, ctx, top, bottom),
-                    style => self.columns(frame, ctx, top, bottom, style != SpectrumStyle::Bars),
                 }
+                SpectrumStyle::Mirror => self.columns(frame, ctx, top, bottom),
             }
         }
     }
@@ -99,16 +110,12 @@ impl Spectrum {
         curve.clamp(0.0, 1.24)
     }
 
-    fn columns(&self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32, mirror: bool) {
+    fn columns(&self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
         let slots = ((f.w - 6) / 3).clamp(3, 48);
         let stride = ((f.w - 6) / slots).max(1);
         let width = (stride - 1).max(1);
         let start = (f.w - slots * stride) / 2;
-        let axis = if mirror {
-            (top + bottom - 1) / 2
-        } else {
-            bottom - 1
-        };
+        let axis = (top + bottom - 1) / 2;
         let room = (axis - top).max(1);
         let partial = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
         let peak = if ctx.config.ascii { '#' } else { '█' };
@@ -124,7 +131,8 @@ impl Spectrum {
 
         for index in 0..slots {
             let pos = index as f32 / (slots - 1) as f32;
-            let gain = Self::amplitude(&self.values, pos).min(1.0) * room as f32;
+            let amplitude = Self::amplitude(&self.values, pos).min(1.0);
+            let gain = 0.23 + amplitude * (room as f32 - 0.23);
             let x0 = start + index * stride;
             let hold = (Self::amplitude(&self.peaks, pos).min(1.0) * room as f32).ceil() as i32;
             if hold > 0 && width > 1 {
@@ -144,12 +152,12 @@ impl Spectrum {
                 } else {
                     partial[(fraction * 7.0).round() as usize]
                 };
-                let light = 0.34 + y as f32 / room as f32 * 0.61 + ctx.audio.beat * 0.05;
-                let ink = color(ctx, pos, gain / room as f32, light, 0);
-                let reflection = color(ctx, pos, gain / room as f32, light * 0.55, 1);
+                let light = 0.32 + y as f32 / room as f32 * 0.59 + amplitude * 0.09;
+                let ink = color(ctx, pos, amplitude, light, 0);
+                let reflection = color(ctx, pos, amplitude, light * 0.55, 1);
                 for offset in 0..width {
                     f.put(x0 + offset, axis - y - 1, glyph, ink);
-                    if mirror && axis + y + 1 < bottom {
+                    if axis + y + 1 < bottom {
                         f.put(
                             x0 + offset,
                             axis + y + 1,
@@ -158,7 +166,8 @@ impl Spectrum {
                             } else if ctx.config.ascii {
                                 ':'
                             } else {
-                                '▀'
+                                ['▔', '▔', '▔', '▀', '▀', '▀', '█', '█']
+                                    [(fraction * 7.0).round() as usize]
                             },
                             reflection,
                         );
@@ -168,33 +177,35 @@ impl Spectrum {
         }
     }
 
-    fn standby(&self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
-        let middle = (top + bottom) / 2;
-        let width = (f.w * 80 / 100).max(2);
-        let left = (f.w - width) / 2;
-        let pulse = ((ctx.time / 6.9).fract() * (width + 30) as f32) as i32 - 15;
-        let track = if ctx.config.ascii { '-' } else { '─' };
-        let dot = if ctx.config.ascii { '.' } else { '·' };
-        let marker = if ctx.config.ascii { '|' } else { '╵' };
-        let span = (bottom - top - 1).min(19);
-        for i in 0..width {
-            let distance = (i - pulse).abs();
-            let x = left + i;
-            if i % 5 == 0 {
-                for y in 1..=span / 2 {
-                    if y % 2 == 1 {
-                        let wash = (1.0 - (distance as f32 + y as f32 * 1.4) / 21.0).max(0.0);
-                        f.put(x, middle - y, dot, shade(3, 0.12 + wash * 0.24));
-                        f.put(x, middle + y, dot, shade(3, 0.08 + wash * 0.16));
+    fn terrain_grid(f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
+        let span = (bottom - top) as f32;
+        let middle = (f.w - 1) as f32 * 0.5;
+        let half_width = f.w as f32 * 0.43;
+        let mut previous = [-1; 9];
+        for sy in (top * 2 + span as i32)..bottom * 2 {
+            let depth = ((sy - top * 2) as f32 / span - 1.0).clamp(0.0, 1.0);
+            let width = half_width * (0.35 + depth * 0.65);
+            let rung = matches!((depth * 26.0).round() as i32, 0 | 3 | 7 | 12 | 18 | 24);
+            let ink = color(ctx, 0.64, 0.0, 0.12 + depth * 0.18, 3);
+            for (i, last) in previous.iter_mut().enumerate() {
+                let at = (middle + (i as f32 * 0.25 - 1.0) * width).round() as i32;
+                let end = if rung && i == 0 {
+                    (middle + width).round() as i32
+                } else if *last < 0 {
+                    at
+                } else {
+                    at.max(*last)
+                };
+                let left = if *last < 0 || rung { at } else { at.min(*last) };
+                for x in left..=end {
+                    if ctx.config.ascii {
+                        f.put(x, sy / 2, if rung { '-' } else { '.' }, ink);
+                    } else {
+                        f.half(x, sy, ink);
                     }
                 }
+                *last = at;
             }
-            let ink = if distance < 8 {
-                shade(1, 0.71 - distance as f32 * 0.061)
-            } else {
-                shade(3, 0.24)
-            };
-            f.put(x, middle, if distance == 0 { marker } else { track }, ink);
         }
     }
 
@@ -208,12 +219,13 @@ impl Spectrum {
             let pos = x as f32 / (span - 1).max(1) as f32;
             let primary = Self::amplitude(&self.values, pos);
             let body = Self::amplitude(&self.values, 0.11 + pos * 0.72);
-            let edge = (pos * std::f32::consts::PI).sin().powf(0.60);
-            let motion = (pos * 7.8 - ctx.time * 1.6).sin() * ctx.audio.energy * 0.065;
+            let edge = (pos * std::f32::consts::PI).sin().max(0.0).powf(0.60);
+            let drive = (ctx.audio.energy * ctx.audio.presence - 0.003).max(0.0);
+            let motion = (pos * 7.8 - ctx.time * 1.6).sin() * drive * 0.065;
             let positions = [
-                middle - height * (primary * 0.40 + motion + 0.022) * edge,
-                middle + height * (body * 0.32 + motion + 0.015) * edge,
-                middle + height * (body * 0.16 - motion - 0.025) * edge,
+                middle - height * (primary * 0.40 + motion + 0.105) * edge,
+                middle + height * (body * 0.32 + motion + 0.097) * edge,
+                middle + height * (body * 0.16 - motion - 0.016) * edge,
             ];
             let far = (positions[0].ceil() as i32).max(top);
             let near = (positions[1].floor() as i32).min(bottom - 1);
@@ -229,7 +241,7 @@ impl Spectrum {
                     ctx,
                     pos,
                     primary,
-                    [0.91, 0.59, 0.38][layer] + ctx.audio.beat * 0.12,
+                    [0.91, 0.59, 0.38][layer] + ctx.audio.beat * drive.min(0.32) * 0.38,
                     [0, 1, 3][layer],
                 );
                 let first = if x == 0 {
@@ -361,7 +373,8 @@ impl Spectrum {
     fn halo(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
         let radius = ((bottom - top) as f32 * 0.98).min(f.w as f32 * 0.46);
         let inner = radius * 0.45;
-        let reach = radius - inner - 1.0;
+        let resting = (radius * 0.085).clamp(0.65, 2.8);
+        let reach = (radius - inner - resting).max(0.5);
         if self.halo_size != (f.w, top, bottom) {
             self.halo_size = (f.w, top, bottom);
             let count = (radius * 4.4).round().clamp(80.0, 384.0) as usize;
@@ -391,7 +404,8 @@ impl Spectrum {
             );
         }
         for &(x, sy, r, i) in &self.halo_pixels {
-            let (freq, amp, peak) = self.rays[i];
+            let (freq, gain, peak) = self.rays[i];
+            let amp = resting + gain;
             let d = r - inner;
             let light = if d < -1.0 {
                 0.23
@@ -399,7 +413,7 @@ impl Spectrum {
                 0.85
             } else if d <= amp + 0.5 {
                 (0.28 + 0.48 * d / amp.max(1.0)) * (amp + 0.85 - d).clamp(0.3, 1.0)
-            } else if (d - peak).abs() < 0.54 {
+            } else if peak > 0.5 && (d - resting - peak).abs() < 0.54 {
                 0.82
             } else {
                 continue;
@@ -409,7 +423,13 @@ impl Spectrum {
             } else {
                 light
             };
-            let ink = color(ctx, freq, amp / reach.max(1.0), light, usize::from(d < 0.0));
+            let ink = color(
+                ctx,
+                freq,
+                gain / reach.max(1.0),
+                light,
+                usize::from(d < 0.0),
+            );
             if ctx.config.ascii {
                 f.put(x, sy / 2, if light > 0.7 { '#' } else { '+' }, ink);
             } else {
@@ -435,6 +455,55 @@ fn color(ctx: &SceneFrame<'_>, position: f32, amplitude: f32, light: f32, lane: 
 mod tests {
     use super::*;
     use crate::{audio::Signal, config::Config};
+
+    #[test]
+    fn silent_styles_are_distinct_and_settle_after_playback() {
+        let mut resting = Vec::new();
+        for style in [
+            SpectrumStyle::Mirror,
+            SpectrumStyle::Ribbon,
+            SpectrumStyle::Halo,
+            SpectrumStyle::Terrain,
+        ] {
+            let config = Config {
+                spectrum: style,
+                ..Config::default()
+            };
+            let mut scene = Spectrum::default();
+            let mut frame = Frame::new(150, 40);
+            let mut ctx = SceneFrame {
+                config: &config,
+                audio: Signal::default(),
+                time: 0.0,
+                dt: 0.1,
+                mouse: None,
+            };
+            scene.draw(&mut frame, &ctx);
+            assert!(frame.occupied() > 65);
+            assert!(resting.iter().all(|other| !frame.same_cells(other)));
+            let mut reference = Frame::new(150, 40);
+            reference.copy_from(&frame);
+            ctx.audio = Signal {
+                bands: [0.65; BANDS],
+                beat: 0.8,
+                energy: 0.65,
+                presence: 1.0,
+                ..Signal::default()
+            };
+            for tick in 1..=95 {
+                ctx.time = tick as f32 * 0.10;
+                if tick == 12 {
+                    assert!(!frame.same_cells(&reference));
+                    ctx.audio = Signal::default();
+                }
+                frame.clear();
+                scene.draw(&mut frame, &ctx);
+            }
+            assert!(frame.same_cells(&reference), "{style:?} should settle");
+            assert_eq!(scene.lit_history, 0);
+            resting.push(reference);
+        }
+    }
 
     #[test]
     fn terrain_front_responds_between_history_samples() {

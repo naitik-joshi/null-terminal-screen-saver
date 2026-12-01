@@ -161,10 +161,10 @@ mod tests {
                 ..Config::default()
             };
             for (style, (w, h)) in [
-                (SpectrumStyle::Bars, (1, 1)),
+                (SpectrumStyle::Ribbon, (1, 1)),
                 (SpectrumStyle::Halo, (88, 25)),
                 (SpectrumStyle::Mirror, (14, 4)),
-                (SpectrumStyle::Bars, (180, 49)),
+                (SpectrumStyle::Terrain, (180, 49)),
             ] {
                 config.spectrum = style;
                 frame.resize(w, h);

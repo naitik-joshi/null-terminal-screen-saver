@@ -18,7 +18,7 @@ import pyte
 from benchmark import SCENES, grid
 from terminal_check import Session
 
-STYLES = ("bars", "mirror", "ribbon", "halo", "terrain")
+STYLES = ("mirror", "ribbon", "halo", "terrain")
 BACKDROP = re.compile(rb"\x1b\[48;2;(\d+);(\d+);(\d+)m")
 
 

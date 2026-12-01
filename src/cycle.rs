@@ -1,4 +1,6 @@
-use crate::config::{Config, DimensionObject, Mode, step};
+use clap::ValueEnum;
+
+use crate::config::{Config, DimensionObject, Mode, SpectrumStyle, step};
 
 #[derive(Default)]
 pub struct Cycle {
@@ -51,7 +53,7 @@ impl Cycle {
 
 fn variant_slot(scene: Mode) -> Option<(usize, usize)> {
     match scene {
-        Mode::Spectrum => Some((0, 5)),
+        Mode::Spectrum => Some((0, SpectrumStyle::value_variants().len())),
         Mode::Dimension => Some((1, 3)),
         _ => None,
     }
@@ -64,7 +66,6 @@ fn swap_variant(config: &mut Config, slot: usize, direction: isize) -> &'static 
         config.spectrum = step(config.spectrum, direction);
         return match config.spectrum {
             Mirror => "Mirror",
-            Bars => "Bars",
             Halo => "Halo",
             Ribbon => "Ribbon",
             Terrain => "Terrain",
@@ -86,7 +87,6 @@ fn swap_variant(config: &mut Config, slot: usize, direction: isize) -> &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SpectrumStyle;
 
     #[test]
     fn variants_continue_independently_and_remember_position() {
@@ -99,13 +99,13 @@ mod tests {
         };
         let mut cycle = Cycle::default();
         assert!(cycle.tick(&mut config, 10.0, false));
-        assert_eq!(config.spectrum, SpectrumStyle::Bars);
+        assert_eq!(config.spectrum, SpectrumStyle::Ribbon);
         config.scene = Mode::Dimension;
         cycle.enter();
         assert_eq!(cycle.manual(&mut config, -1), Some("Cube"));
         config.scene = Mode::Spectrum;
         cycle.enter();
-        assert_eq!(cycle.manual(&mut config, 1), Some("Ribbon"));
+        assert_eq!(cycle.manual(&mut config, 1), Some("Halo"));
         assert!(!cycle.tick(&mut config, 25.0, true));
     }
 

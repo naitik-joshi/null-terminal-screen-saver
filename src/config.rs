@@ -140,8 +140,9 @@ choices!(DimensionObject {
 #[serde(rename_all = "kebab-case")]
 pub enum SpectrumStyle {
     #[default]
+    #[serde(alias = "bars")]
+    #[value(alias = "bars")]
     Mirror,
-    Bars,
     Ribbon,
     #[serde(alias = "radial")]
     #[value(alias = "radial")]
@@ -596,6 +597,7 @@ mod tests {
     #[test]
     fn old_spectrum_names_work_in_both_config_and_cli() {
         for (name, style) in [
+            ("bars", SpectrumStyle::Mirror),
             ("radial", SpectrumStyle::Halo),
             ("waterfall", SpectrumStyle::Terrain),
         ] {
