@@ -7,6 +7,8 @@ use std::{
 use crate::terminal::Transport;
 
 const BINS: usize = 2_001;
+const LONG_BIN_US: usize = 10_000;
+const LONG_BINS: usize = 1_001;
 const BIN_US: usize = 100;
 
 struct Intervals {
@@ -18,7 +20,7 @@ struct Intervals {
 impl Default for Intervals {
     fn default() -> Self {
         Self {
-            bins: vec![0; BINS].into_boxed_slice(),
+            bins: vec![0; BINS + LONG_BINS].into_boxed_slice(),
             last: None,
             count: 0,
         }
@@ -28,14 +30,22 @@ impl Default for Intervals {
 impl Intervals {
     fn record(&mut self, now: Instant) {
         if let Some(prev) = self.last.replace(now) {
-            let bin =
-                (now.duration_since(prev).as_micros() / BIN_US as u128).min((BINS - 1) as u128);
-            self.bins[bin as usize] += 1;
+            let micros = now.duration_since(prev).as_micros();
+            let fine = (BINS * BIN_US) as u128;
+            let bin = if micros < fine {
+                (micros / BIN_US as u128) as usize
+            } else {
+                BINS + ((micros - fine) / LONG_BIN_US as u128).min((LONG_BINS - 1) as u128) as usize
+            };
+            self.bins[bin] += 1;
             self.count += 1;
         }
     }
 
-    fn percentile(&self, percent: u64) -> f64 {
+    fn percentile(&self, percent: u64) -> Option<f64> {
+        if self.count == 0 {
+            return None;
+        }
         let rank = (self.count * percent).div_ceil(100);
         let mut observed = 0;
         let bin = self
@@ -45,8 +55,13 @@ impl Intervals {
                 observed += u64::from(n);
                 observed >= rank
             })
-            .unwrap_or(BINS - 1);
-        bin as f64 * BIN_US as f64 / 1_000.0
+            .unwrap_or(BINS + LONG_BINS - 1);
+        let micros = if bin < BINS {
+            bin * BIN_US
+        } else {
+            BINS * BIN_US + (bin - BINS) * LONG_BIN_US
+        };
+        Some(micros as f64 / 1_000.0)
     }
 }
 
@@ -146,5 +161,24 @@ impl FrameReport {
             "mean_work_ms": self.work.as_secs_f64() * 1000.0 / self.frames as f64,
         });
         fs::write(self.path, payload.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_draw_intervals_keep_their_real_scale() {
+        let mut intervals = Intervals::default();
+        let mut now = Instant::now();
+        intervals.record(now);
+        assert_eq!(intervals.percentile(99), None);
+        for period in [16, 16, 17, 33, 1024] {
+            now += Duration::from_millis(period);
+            intervals.record(now);
+        }
+        assert_eq!(intervals.percentile(50), Some(17.0));
+        assert!((1000.0..1025.0).contains(&intervals.percentile(99).unwrap()));
     }
 }

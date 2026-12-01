@@ -9,6 +9,15 @@ use crate::{
 
 use super::SceneFrame;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct RestingLayout {
+    size: (i32, i32),
+    style: SpectrumStyle,
+    color: SpectrumColor,
+    top: i32,
+    ascii: bool,
+}
+
 #[derive(Default)]
 pub struct Spectrum {
     halo_size: (i32, i32, i32),
@@ -21,6 +30,7 @@ pub struct Spectrum {
     history_timer: f32,
     history_at: Option<f32>,
     lit_history: usize,
+    resting: Option<(RestingLayout, Frame)>,
 }
 
 impl Spectrum {
@@ -70,7 +80,9 @@ impl Spectrum {
                 }
             }
         } else {
-            self.history_at = None;
+            if self.history_at.take().is_some() {
+                self.lit_history = 0;
+            }
         }
 
         let top = if ctx.config.identity.visible && frame.h >= 14 {
@@ -79,18 +91,50 @@ impl Spectrum {
             2
         };
         let bottom = frame.h - 3;
-        if bottom > top && frame.w > 7 {
-            match ctx.config.spectrum {
-                SpectrumStyle::Halo => self.halo(frame, ctx, top, bottom),
-                SpectrumStyle::Ribbon => self.ribbon(frame, ctx, top, bottom),
-                SpectrumStyle::Terrain => {
-                    if self.lit_history == 0 {
-                        Self::terrain_grid(frame, ctx, top, bottom);
-                    } else {
-                        self.terrain(frame, ctx, top, bottom);
-                    }
+        if bottom <= top || frame.w <= 7 {
+            return;
+        }
+        let style = ctx.config.spectrum;
+        let quiet = self.values.iter().all(|&v| v == 0.0)
+            && self.peaks.iter().all(|&v| v == 0.0)
+            && self.lit_history == 0
+            && ctx.audio.energy * presence <= 0.003;
+        let layout = RestingLayout {
+            size: (frame.w, frame.h),
+            style,
+            color: ctx.config.spectrum_color,
+            top,
+            ascii: ctx.config.ascii,
+        };
+        if quiet
+            && let Some((cached, pixels)) = &self.resting
+            && *cached == layout
+        {
+            frame.copy_from(pixels);
+            return;
+        }
+        match style {
+            SpectrumStyle::Halo => self.halo(frame, ctx, top, bottom),
+            SpectrumStyle::Ribbon => self.ribbon(frame, ctx, top, bottom),
+            SpectrumStyle::Terrain => {
+                if self.lit_history == 0 {
+                    Self::terrain_grid(frame, ctx, top, bottom);
+                } else {
+                    self.terrain(frame, ctx, top, bottom);
                 }
-                SpectrumStyle::Mirror => self.columns(frame, ctx, top, bottom),
+            }
+            SpectrumStyle::Mirror => self.columns(frame, ctx, top, bottom),
+        }
+        if quiet {
+            let (_, pixels) = self
+                .resting
+                .get_or_insert_with(|| (layout, Frame::new(frame.w as u16, frame.h as u16)));
+            if (pixels.w, pixels.h) != layout.size {
+                pixels.resize(frame.w as u16, frame.h as u16);
+            }
+            pixels.copy_from(frame);
+            if let Some((cached, _)) = &mut self.resting {
+                *cached = layout;
             }
         }
     }
@@ -181,11 +225,13 @@ impl Spectrum {
         let span = (bottom - top) as f32;
         let middle = (f.w - 1) as f32 * 0.5;
         let half_width = f.w as f32 * 0.43;
+        let rungs = [0.0, 0.12, 0.27, 0.46, 0.69, 0.98]
+            .map(|depth| top * 2 + (span * (1.0 + depth)).floor() as i32);
         let mut previous = [-1; 9];
         for sy in (top * 2 + span as i32)..bottom * 2 {
             let depth = ((sy - top * 2) as f32 / span - 1.0).clamp(0.0, 1.0);
             let width = half_width * (0.35 + depth * 0.65);
-            let rung = matches!((depth * 26.0).round() as i32, 0 | 3 | 7 | 12 | 18 | 24);
+            let rung = rungs.contains(&sy);
             let ink = color(ctx, 0.64, 0.0, 0.12 + depth * 0.18, 3);
             for (i, last) in previous.iter_mut().enumerate() {
                 let at = (middle + (i as f32 * 0.25 - 1.0) * width).round() as i32;
@@ -337,16 +383,16 @@ impl Spectrum {
                             if offset <= 2 { 0.34 } else { 0.15 }
                         }
                     } else if offset == 0 {
-                        0.20 + distance * 0.31 + amp * 0.08
+                        0.22 + distance * 0.29
                     } else {
-                        0.075 + distance * 0.12 + if slope > 0.0 { 0.065 } else { 0.0 }
+                        0.08 + distance * 0.08 + if slope > 0.0 { 0.07 } else { 0.0 }
                     };
                     let ink = if live || ctx.config.spectrum_color != SpectrumColor::Frequency {
                         color(ctx, pos, amp, light, usize::from(!live))
                     } else {
                         // One cool shadow family unifies the older contours;
                         // use the selected Spectrum accent set for that family.
-                        color(ctx, 0.68, amp, light, 1)
+                        color(ctx, 0.68, 0.0, light, 1)
                     };
                     if ctx.config.ascii {
                         f.put(
@@ -373,7 +419,7 @@ impl Spectrum {
     fn halo(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>, top: i32, bottom: i32) {
         let radius = ((bottom - top) as f32 * 0.98).min(f.w as f32 * 0.46);
         let inner = radius * 0.45;
-        let resting = (radius * 0.085).clamp(0.65, 2.8);
+        let resting = (radius * 0.10).clamp(0.75, 3.3);
         let reach = (radius - inner - resting).max(0.5);
         if self.halo_size != (f.w, top, bottom) {
             self.halo_size = (f.w, top, bottom);
@@ -418,8 +464,8 @@ impl Spectrum {
             } else {
                 continue;
             };
-            let light = if d > 1.0 && d < amp - 0.7 && i % 3 == 0 {
-                light * 0.62
+            let light = if d > 1.15 && d < amp + 0.4 && (i / 2).is_multiple_of(3) {
+                light * 0.54
             } else {
                 light
             };
