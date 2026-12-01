@@ -344,10 +344,70 @@ fn cava_config(source: Source<'_>) -> String {
     )
 }
 
+// A wrapper around CAVA can leave another process holding its pipes. On Unix
+// poll lets the readers notice shutdown even if that process never writes.
+#[cfg(unix)]
+struct CapturePipe<T>(T, Arc<AtomicBool>, bool);
+
+#[cfg(unix)]
+impl<T: Read + std::os::fd::AsRawFd> Read for CapturePipe<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut fd = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // Drain bytes already in the pipe, including the final diagnostic.
+            let stopping = self.1.load(Ordering::Relaxed);
+            if stopping && std::mem::replace(&mut self.2, true) {
+                return Ok(0);
+            }
+            let ready = unsafe { libc::poll(&mut fd, 1, if stopping { 0 } else { 48 }) };
+            if ready > 0 {
+                return self.0.read(buf);
+            }
+            if ready < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if stopping {
+                return Ok(0);
+            }
+        }
+    }
+}
+
+fn capture_pipe<T: Read + Send>(pipe: T, stop: Arc<AtomicBool>) -> impl Read + Send
+where
+    T: CaptureHandle,
+{
+    #[cfg(unix)]
+    return CapturePipe(pipe, stop, false);
+    #[cfg(windows)]
+    {
+        let _ = stop;
+        pipe
+    }
+}
+
+#[cfg(unix)]
+use std::os::fd::AsRawFd as CaptureHandle;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle as CaptureHandle;
+
+fn finish_reader<T>(worker: JoinHandle<T>) -> Option<T> {
+    let deadline = Instant::now() + Duration::from_millis(95);
+    while !worker.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    worker.is_finished().then(|| worker.join().ok()).flatten()
+}
+
 struct Backend {
     child: Child,
     reader: Option<JoinHandle<()>>,
     errors: Option<JoinHandle<String>>,
+    stop: Arc<AtomicBool>,
     _home: tempfile::TempDir,
     started: Instant,
 }
@@ -369,16 +429,23 @@ impl Backend {
             child,
             reader: None,
             errors: None,
+            stop: Arc::default(),
             _home: home,
             started: Instant::now(),
         };
-        let errors = backend.child.stderr.take().expect("piped stderr");
+        let errors = capture_pipe(
+            backend.child.stderr.take().expect("piped stderr"),
+            Arc::clone(&backend.stop),
+        );
         backend.errors = Some(
             thread::Builder::new()
                 .name("cava-stderr".into())
                 .spawn(move || read_diagnostic(errors))?,
         );
-        let pipe = backend.child.stdout.take().expect("piped stdout");
+        let pipe = capture_pipe(
+            backend.child.stdout.take().expect("piped stdout"),
+            Arc::clone(&backend.stop),
+        );
         backend.reader = Some(
             thread::Builder::new()
                 .name("cava-raw".into())
@@ -398,9 +465,7 @@ impl Backend {
     fn stop_with_reason(mut self, had_data: bool) -> Status {
         let reader = self.errors.take();
         drop(self);
-        let detail = reader
-            .and_then(|worker| worker.join().ok())
-            .unwrap_or_default();
+        let detail = reader.and_then(finish_reader).unwrap_or_default();
         classify_error(&detail, had_data)
     }
 
@@ -427,11 +492,12 @@ impl Drop for Backend {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        self.stop.store(true, Ordering::Relaxed);
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            let _ = finish_reader(reader);
         }
         if let Some(errors) = self.errors.take() {
-            let _ = errors.join();
+            let _ = finish_reader(errors);
         }
     }
 }

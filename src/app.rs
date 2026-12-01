@@ -43,6 +43,8 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
         flag
     };
 
+    // Restore the terminal first on early returns and during panic unwinding.
+    let mut capture = Audio::default();
     let mut screen = Terminal::enter()?;
     screen.mouse(config.mouse || config.exit_on_input);
     // Subscribe before sizing so an immediate resize cannot be missed.
@@ -56,7 +58,6 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     let mut colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
     let mut scenes = Scenes::new(seed);
     let mut typography = Typography::default();
-    let mut capture = Audio::default();
     capture.configure(&config, true);
 
     let mut mouse = None;

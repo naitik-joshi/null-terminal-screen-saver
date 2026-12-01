@@ -242,6 +242,46 @@ while True:
         assert reaped(recorded()[1])
 
 
+def check_shutdown(binary, env, work, config):
+    # A CAVA wrapper leaves a process holding both pipes after its own exit.
+    config.write_text("hud = true\n")
+    cava = work / "cava"
+    marker = work / "pipe-holder.pid"
+    wrapper = work / "hold-pipe.py"
+    wrapper.write_text(
+        "import os, pathlib, subprocess, time\n"
+        "holder = subprocess.Popen(['/bin/sleep', '12'])\n"
+        "pathlib.Path(os.environ['NULL_TEST_HOLDER']).write_text(str(holder.pid))\n"
+        "time.sleep(30)\n"
+    )
+    cava.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = -v ]; then printf 'cava 1.0.0\\n'; exit; fi\n"
+        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(wrapper))}\n"
+    )
+    cava.chmod(0o700)
+    fixture = dict(env, PATH=f"{work}{os.pathsep}{env['PATH']}", NULL_TEST_HOLDER=str(marker))
+    for mode in ("q", "interrupt", "terminate", "hangup"):
+        marker.unlink(missing_ok=True)
+        with Session(binary, ["inferno", "--audio-setup"], fixture) as app:
+            app.until(lambda _: marker.exists() and bool(marker.read_text()))
+            holder = int(marker.read_text())
+            try:
+                if mode == "hangup":
+                    app.process.send_signal(signal.SIGHUP)
+                    assert app.process.wait(timeout=1.25) == 0
+                    assert termios.tcgetattr(app.slave) == app.saved_attributes
+                else:
+                    app.send(b"\x1b[<35;51;25M")
+                    app.quit_with(b"\x03" if mode == "interrupt" else b"q",
+                                  signal.SIGTERM if mode == "terminate" else None)
+            finally:
+                try:
+                    os.kill(holder, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+
 def check_weather(binary, env, work, config):
     calls = work / "curl-calls"
     curl = work / "curl"
@@ -283,6 +323,7 @@ def main():
         check_variants(binary, env, config)
         check_settings(binary, env, config)
         check_audio(binary, env, work, config)
+        check_shutdown(binary, env, work, config)
         check_weather(binary, env, work, config)
         result = subprocess.run([binary, "--no-audio"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
         assert result.returncode != 0 and not result.stdout and b"interactive terminal" in result.stderr
