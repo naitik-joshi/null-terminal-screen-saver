@@ -241,6 +241,28 @@ while True:
         app.quit_with()
         assert reaped(recorded()[1])
 
+    with Session(binary, ["spectrum", "--no-audio"], fixture_env) as app:
+        app.until(ENTER)
+        app.send(b"m")
+        app.until(b"IMULATED")
+        assert len(recorded()) == 2
+        app.send(b"m")
+        app.until(b"MBIENT")
+        app.quit_with()
+
+    with Session(binary, ["spectrum", "--audio-setup"], fixture_env) as app:
+        app.until(ENTER)
+        app.send(b"m")
+        app.until(b"IMULATED")
+        app.until(b"LIVE")
+        app.until(b"IMULATED")
+        app.send(b"a")
+        app.until(lambda _: len(recorded()) == 3 and reaped(recorded()[-1]))
+        app.send(b"m")
+        app.until(b"MBIENT")
+        app.quit_with()
+        assert reaped(recorded()[-1])
+
 
 def check_shutdown(binary, env, work, config):
     # A CAVA wrapper leaves a process holding both pipes after its own exit.

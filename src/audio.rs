@@ -548,6 +548,79 @@ struct Link {
     stop: AtomicBool,
 }
 
+/// An offline control signal. The envelopes share a beat clock and each
+/// phrase changes the pitch and emphasis of the swept frequency peaks.
+fn simulated_signal(time: f32, seed: f32) -> Signal {
+    use std::f32::consts::TAU;
+
+    let beat = time * 1.92;
+    let clock = beat.fract();
+    let kick = (-clock * 8.0).exp() * (clock * 86.0).min(1.0) * (1.0 - clock);
+    let backbeat = if !(beat as u32).is_multiple_of(2) {
+        1.0
+    } else {
+        0.34
+    };
+    let lift = (beat / 16.0 * TAU + seed).sin() * 0.5 + 0.5;
+    let hat_time = (beat * 2.0).fract();
+    let hat = (-hat_time * 9.5).exp() * (hat_time * 100.0).min(1.0) * (1.0 - hat_time);
+    let lead = 0.47 + (beat * TAU / 8.0 + seed).sin() * 0.15;
+    let harmony = 0.66 + (beat * TAU / 13.0 - seed).cos() * 0.14;
+    let bands = std::array::from_fn(|i| {
+        let x = i as f32 / (BANDS - 1) as f32;
+        let low =
+            (1.0 - (x - 0.09).abs() * 3.9).max(0.0).powi(2) * (0.24 + kick * (0.58 + lift * 0.18));
+        let mid = (1.0 - (x - lead).abs() * 4.1).max(0.0).powi(2)
+            * (0.23 + backbeat * kick * 0.39 + lift * 0.17);
+        let high = (1.0 - (x - harmony).abs() * 3.6).max(0.0).powi(2) * (0.13 + hat * 0.44);
+        (0.014 + low + mid + high + x * hat * 0.17).min(1.0)
+    });
+    let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
+    Signal {
+        bass: mean(&bands[..8]),
+        mids: mean(&bands[8..21]),
+        treble: mean(&bands[21..]),
+        energy: mean(&bands),
+        beat: (kick * (0.86 + lift * 0.14) + hat * backbeat * 0.18).min(1.0),
+        presence: 1.0,
+        bands,
+    }
+}
+
+#[derive(Default)]
+struct SourceMix {
+    simulation: bool,
+    clock: f32,
+    live: bool,
+    quiet: f32,
+}
+
+impl SourceMix {
+    fn choose(&mut self, live: Option<Signal>, dt: f32, seed: f32) -> (Signal, bool) {
+        let presence = live.map_or(0.0, |signal| signal.presence);
+        match presence {
+            p if p >= if self.live { 0.27 } else { 0.56 } => {
+                self.live = true;
+                self.quiet = 0.0;
+            }
+            _ if self.live => {
+                self.quiet += dt;
+                if self.quiet >= 0.85 || live.is_none() {
+                    self.live = false;
+                }
+            }
+            _ => {}
+        }
+        if self.simulation && !self.live {
+            // 1,040 beats align the phrase, harmony and drum patterns.
+            self.clock = (self.clock + dt) % (1040.0 / 1.92);
+            (simulated_signal(self.clock, seed), true)
+        } else {
+            (live.unwrap_or_default(), false)
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Audio {
     wanted: Option<Capture>,
@@ -555,9 +628,22 @@ pub struct Audio {
     worker: Option<JoinHandle<()>>,
     last: Sample,
     displayed: Signal,
+    mix: SourceMix,
+    seed: f32,
 }
 
 impl Audio {
+    pub fn new(seed: u32) -> Self {
+        let mut audio = Self::default();
+        audio.seed = (seed % 360) as f32 * (std::f32::consts::PI / 180.0);
+        audio
+    }
+
+    pub fn toggle_simulation(&mut self) -> bool {
+        self.mix.simulation = !self.mix.simulation;
+        self.mix.simulation
+    }
+
     pub fn configure(&mut self, config: &Config, playing: bool) {
         let wanted = if playing { Capture::from(config) } else { None };
         if self.wanted == wanted {
@@ -586,10 +672,6 @@ impl Audio {
 
     pub fn sample(&mut self, dt: f32, sensitivity: u8) -> (Signal, &'static str) {
         let enabled = self.wanted.is_some();
-        if !enabled && self.displayed.presence < 0.001 {
-            self.displayed = Signal::default();
-            return (self.displayed, "AUDIO OFF");
-        }
         if let Ok(latest) = self.link.sample.try_lock() {
             self.last = *latest;
         }
@@ -598,11 +680,12 @@ impl Audio {
                 .last
                 .updated
                 .is_some_and(|at| at.elapsed() < Duration::from_millis(350));
-        let target = if fresh {
-            self.last.signal
-        } else {
-            Signal::default()
-        };
+        let (target, simulated) = self
+            .mix
+            .choose(fresh.then_some(self.last.signal), dt, self.seed);
+        if target.presence == 0.0 && self.displayed.presence < 0.001 {
+            self.displayed = Signal::default();
+        }
         let gain = f32::from(sensitivity) * 0.01;
         let attack = 1.0 - (-dt * 27.0).exp();
         let release = 1.0 - (-dt * 14.0).exp();
@@ -617,23 +700,31 @@ impl Audio {
         self.displayed.beat = smooth(self.displayed.beat, (target.beat * gain).min(1.0));
         self.displayed.presence = smooth(self.displayed.presence, target.presence);
 
-        let status = if !enabled {
-            "AUDIO OFF"
-        } else if self.displayed.presence > 0.35 {
-            "AUDIO LIVE"
+        let status = if simulated {
+            "AUDIO SIMULATED"
         } else {
-            match self.last.status {
-                Status::Off | Status::Starting => "AUDIO STARTING",
-                Status::Waiting => "AMBIENT / LISTENING",
-                Status::Missing => "AMBIENT / NO CAVA",
-                Status::Setup => "AUDIO SETUP / Ctrl+A IN SETTINGS",
-                Status::Permission => "AUDIO PERMISSION REQUIRED",
-                Status::Unsupported => "AUDIO BACKEND UNSUPPORTED",
-                Status::Disconnected => "AUDIO DISCONNECTED",
-                Status::Failed => "AUDIO BACKEND FAILED",
-            }
+            self.backend_status()
         };
         (self.displayed, status)
+    }
+
+    pub fn backend_status(&self) -> &'static str {
+        if self.wanted.is_none() {
+            return "AMBIENT / AUDIO OFF";
+        }
+        if self.mix.live {
+            return "AUDIO LIVE";
+        }
+        match self.last.status {
+            Status::Off | Status::Starting => "AUDIO STARTING",
+            Status::Waiting => "AMBIENT / LISTENING",
+            Status::Missing => "AMBIENT / NO CAVA",
+            Status::Setup => "AUDIO SETUP / Ctrl+A IN SETTINGS",
+            Status::Permission => "AUDIO PERMISSION REQUIRED",
+            Status::Unsupported => "AUDIO BACKEND UNSUPPORTED",
+            Status::Disconnected => "AUDIO DISCONNECTED",
+            Status::Failed => "AUDIO BACKEND FAILED",
+        }
     }
 }
 
@@ -785,6 +876,89 @@ pub fn doctor(config: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulation_works_without_capture_and_respects_sensitivity() {
+        let mut audio = Audio::new(41);
+        let disabled = Config {
+            audio: false,
+            ..Config::default()
+        };
+        audio.configure(&disabled, true);
+        assert!(audio.worker.is_none());
+        assert_eq!(audio.sample(0.016, 100).1, "AMBIENT / AUDIO OFF");
+        assert!(audio.toggle_simulation());
+        let (signal, status) = audio.sample(0.10, 50);
+        assert_eq!(status, "AUDIO SIMULATED");
+        assert!(signal.presence > 0.7 && signal.bass > 0.1 && signal.bass < 0.5);
+        assert!(audio.worker.is_none());
+        assert!(!audio.toggle_simulation());
+        for _ in 0..50 {
+            audio.sample(0.016, 100);
+        }
+        assert_eq!(audio.displayed.presence, 0.0);
+        assert_eq!(audio.displayed.energy, 0.0);
+    }
+
+    #[test]
+    fn fresh_live_audio_takes_priority_and_quiet_passages_do_not_switch_sources() {
+        let mut mix = SourceMix {
+            simulation: true,
+            ..SourceMix::default()
+        };
+        assert!(mix.choose(None, 0.05, 0.4).1);
+        let live = Signal {
+            bands: [0.27; BANDS],
+            presence: 0.75,
+            ..Signal::default()
+        };
+        let (first, simulated) = mix.choose(Some(live), 0.05, 0.4);
+        assert!(!simulated && first.bands == live.bands);
+        let quiet = Signal {
+            presence: 0.12,
+            ..Signal::default()
+        };
+        for _ in 0..7 {
+            assert!(!mix.choose(Some(quiet), 0.10, 0.4).1);
+        }
+        assert!(!mix.choose(Some(live), 0.10, 0.4).1);
+        for _ in 0..8 {
+            assert!(!mix.choose(Some(quiet), 0.10, 0.4).1);
+        }
+        assert!(mix.choose(Some(quiet), 0.10, 0.4).1);
+        assert!(!mix.choose(Some(live), 0.10, 0.4).1);
+        assert!(mix.choose(None, 0.10, 0.4).1);
+    }
+
+    #[test]
+    fn simulated_signal_is_bounded_rhythmic_and_reproducible() {
+        let mut peaks: f32 = 0.0;
+        for i in 0..2400 {
+            let time = i as f32 / 90.0;
+            let signal = simulated_signal(time, 0.85);
+            assert_eq!(signal.bands, simulated_signal(time, 0.85).bands);
+            assert!(
+                signal
+                    .bands
+                    .into_iter()
+                    .chain([
+                        signal.bass,
+                        signal.mids,
+                        signal.treble,
+                        signal.energy,
+                        signal.beat,
+                        signal.presence,
+                    ])
+                    .all(|value| (0.0..=1.0).contains(&value))
+            );
+            peaks = peaks.max(signal.beat);
+        }
+        assert!(peaks > 0.7);
+        assert_ne!(
+            simulated_signal(4.2, 0.2).bands,
+            simulated_signal(4.2, 2.1).bands
+        );
+    }
 
     #[test]
     fn raw_frames_require_exactly_the_configured_bands() {

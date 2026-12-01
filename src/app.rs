@@ -44,7 +44,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     };
 
     // Restore the terminal first on early returns and during panic unwinding.
-    let mut capture = Audio::default();
+    let mut capture = Audio::new(seed);
     let mut screen = Terminal::enter()?;
     screen.mouse(config.mouse || config.exit_on_input);
     // Subscribe before sizing so an immediate resize cannot be missed.
@@ -234,7 +234,7 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                 draw_help(&mut frame, config.ascii);
             }
             if let Some(panel) = &mut settings {
-                panel.draw(&mut frame, &config, audio_status);
+                panel.draw(&mut frame, &config, capture.backend_status());
             }
             queued = true;
             if scheduled {
@@ -361,6 +361,13 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
                                 "System audio on"
                             } else {
                                 "System audio off"
+                            });
+                        }
+                        KeyCode::Char('m') => {
+                            notice.set(if capture.toggle_simulation() {
+                                "Simulated music on"
+                            } else {
+                                "Simulated music off"
                             });
                         }
                         KeyCode::Char('v') => {
@@ -638,7 +645,8 @@ fn draw_help(frame: &mut Frame, ascii: bool) {
         "",
         "Left / Right   Change scene",
         "Up / Down      Intensity",
-        "C  Palette     A  Audio",
+        "C  Palette     A  System audio",
+        "M  Simulated music fallback",
         "R  Random      T  Identity",
         "H  HUD         F  Frame rate",
         "S  Settings    Space Pause",
@@ -646,7 +654,7 @@ fn draw_help(frame: &mut Frame, ascii: bool) {
         "Esc            Close help",
         "Q / Ctrl+C     Quit",
     ];
-    let w = frame.w.min(36);
+    let w = frame.w.min(43);
     let h = frame.h.min(lines.len() as i32 + 4);
     let x = (frame.w - w) / 2;
     let y = (frame.h - h) / 2;
