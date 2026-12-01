@@ -19,12 +19,32 @@ pub struct Spectrum {
     history: Vec<[u8; BANDS]>,
     head: usize,
     history_timer: f32,
+    history_at: Option<f32>,
 }
 
 impl Spectrum {
     pub fn draw(&mut self, frame: &mut Frame, ctx: &SceneFrame<'_>) {
         let presence = ctx.audio.presence;
+        let intensity = f32::from(ctx.config.intensity) * 0.01;
+        let attack = 1.0 - (-24.0 * ctx.dt).exp();
+        let release = 1.0 - (-8.0 * ctx.dt).exp();
+        for (index, value) in self.values.iter_mut().enumerate() {
+            let source = ctx.audio.bands[index] * (0.68 + intensity * 0.44) * presence;
+            let weight = if source >= *value { attack } else { release };
+            *value += (source - *value) * weight;
+            self.peaks[index] = (self.peaks[index] - ctx.dt * 0.43).max(*value);
+        }
+
         if ctx.config.spectrum == SpectrumStyle::Terrain {
+            if self
+                .history_at
+                .is_none_or(|last| ctx.time < last || ctx.time - last > 0.5)
+            {
+                self.history.clear();
+                self.head = 0;
+                self.history_timer = 0.0;
+            }
+            self.history_at = Some(ctx.time);
             self.history_timer += ctx.dt;
             if self.history_timer >= 1.0 / 14.0 || self.history.is_empty() {
                 self.history_timer %= 1.0 / 14.0;
@@ -38,13 +58,8 @@ impl Spectrum {
                 }
                 self.head = (self.head + 1) % 72;
             }
-        }
-        let intensity = f32::from(ctx.config.intensity) * 0.01;
-        for (index, value) in self.values.iter_mut().enumerate() {
-            let source = ctx.audio.bands[index] * (0.68 + intensity * 0.44) * presence;
-            let speed = if source >= *value { 24.0 } else { 8.0 };
-            *value += (source - *value) * (1.0 - (-speed * ctx.dt).exp());
-            self.peaks[index] = (self.peaks[index] - ctx.dt * 0.43).max(*value);
+        } else {
+            self.history_at = None;
         }
 
         let top = if ctx.config.identity.visible && frame.h >= 14 {
@@ -253,7 +268,7 @@ impl Spectrum {
         }
         let newest = (self.head + len - 1) % len;
         let span = (bottom - top) as f32;
-        let layers = (span * 0.59).round().clamp(4.0, 16.0) as usize;
+        let layers = (span * 0.35).round().clamp(4.0, 12.0) as usize;
         // Front-to-back hidden-line removal keeps each ridge legible. A fixed
         // depth samples fractional history ages as the ring advances at 14 Hz.
         let mut horizon = [i32::MAX; crate::terminal::MAX_COLUMNS];
@@ -269,34 +284,66 @@ impl Spectrum {
                 let a = self.history[idx][i] as f32;
                 (a + (self.history[older][i] as f32 - a) * age.fract()) / 255.0
             });
-            let scale = 1.0 / (1.0 + 1.65 * z);
-            let width = (f.w as f32 * (0.90 * scale)).max(2.0) as i32;
-            let left = (f.w - width) / 2 + (f.w as f32 * z * 0.075) as i32;
-            let base = top as f32 + span * (0.18 + 0.80 * scale.powi(2));
+            let scale = 1.0 / (1.0 + 1.45 * z);
+            let width = (f.w as f32 * 0.86 * scale).max(2.0) as i32;
+            let left = (f.w - width) / 2 - (f.w as f32 * z * 0.045) as i32;
+            let base = top as f32 + span * (0.23 + 0.72 * scale.powi(2));
+            let live = layer == 0;
             let mut previous = None;
             for x in 0..width {
                 let pos = x as f32 / (width - 1) as f32;
-                let amp = Self::amplitude(&bands, pos);
-                let y = (2.0
-                    * (base - span * 0.46 * scale * amp + (pos - 0.5) * scale * span * 0.14))
-                    .round() as i32;
+                let amp = Self::amplitude(if live { &self.values } else { &bands }, pos);
+                let distance = 1.0 - z;
+                let floor = base + (pos - 0.5) * span * scale * 0.055;
+                let y = ((floor - span * 0.53 * scale * amp) * 2.0).round() as i32;
                 let prev = previous.replace(y).unwrap_or(y);
                 let column = left + x;
                 let edge = &mut horizon[column as usize];
-                let ink = color(
-                    ctx,
-                    pos,
-                    amp,
-                    (0.26 + scale * 0.47 + amp * 0.28).min(1.0),
-                    if layer < 3 { 0 } else { 1 },
-                );
-                for sy in y.min(prev).max(top * 2)..=y.max(prev).min(*edge - 1).min(bottom * 2 - 1)
-                {
+                let crest = y.min(prev).max(top * 2);
+                let slope = (prev - y).clamp(-3, 3) as f32;
+                let height = (floor * 2.0) as i32 - crest;
+                let bottom_face = if live {
+                    crest + height.clamp(0, 7)
+                } else {
+                    (floor * 2.0) as i32
+                };
+                let end = bottom_face
+                    .max(y.max(prev))
+                    .min(*edge - 1)
+                    .min(bottom * 2 - 1);
+                for sy in crest..=end {
+                    let offset = sy - crest;
+                    // The foreground follows the live bands. Successively older faces
+                    // lose saturation and contrast into the far slope.
+                    let light = if live {
+                        if offset <= 1 {
+                            0.88 + amp * 0.12
+                        } else {
+                            0.36 * (1.0 - offset as f32 / 8.0)
+                        }
+                    } else if offset == 0 {
+                        0.21 + distance * 0.28 + amp * 0.13
+                    } else {
+                        (0.07 + distance * 0.12 + slope * 0.025 + amp * 0.12).max(0.045)
+                    };
+                    let ink = if live || ctx.config.spectrum_color != SpectrumColor::Frequency {
+                        color(ctx, pos, amp, light, usize::from(!live))
+                    } else {
+                        // One cool shadow family unifies the older contours;
+                        // use the selected Spectrum accent set for that family.
+                        color(ctx, 0.68, amp, light, 1)
+                    };
                     if ctx.config.ascii {
                         f.put(
                             column,
                             sy / 2,
-                            if y.abs_diff(prev) > 1 { '/' } else { '-' },
+                            if offset == 0 {
+                                '-'
+                            } else if live {
+                                '|'
+                            } else {
+                                ':'
+                            },
                             ink,
                         );
                     } else {
@@ -385,6 +432,34 @@ fn color(ctx: &SceneFrame<'_>, position: f32, amplitude: f32, light: f32, lane: 
 mod tests {
     use super::*;
     use crate::{audio::Signal, config::Config};
+
+    #[test]
+    fn terrain_front_responds_between_history_samples() {
+        let config = Config {
+            spectrum: SpectrumStyle::Terrain,
+            ..Config::default()
+        };
+        let ctx = SceneFrame {
+            config: &config,
+            audio: Signal {
+                presence: 1.0,
+                ..Signal::default()
+            },
+            mouse: None,
+            dt: 0.0,
+            time: 0.0,
+        };
+        let mut spectrum = Spectrum {
+            history: vec![[48; BANDS]; 72],
+            ..Spectrum::default()
+        };
+        let mut first = Frame::new(120, 32);
+        let mut second = Frame::new(120, 32);
+        spectrum.terrain(&mut first, &ctx, 7, 29);
+        spectrum.values[BANDS / 2] = 0.9;
+        spectrum.terrain(&mut second, &ctx, 7, 29);
+        assert!(!first.same_cells(&second));
+    }
 
     #[test]
     fn terrain_keeps_a_fixed_history_and_draws_real_bands() {
