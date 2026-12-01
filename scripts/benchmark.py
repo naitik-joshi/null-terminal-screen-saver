@@ -118,7 +118,34 @@ def visible_input(visible):
     try:
         yield fd
     finally:
-        termios.tcsetattr(fd, termios.TCSANOW, original)
+        try:
+            write_stdout(b"\x18\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1006l")
+            termios.tcflush(fd, termios.TCIFLUSH)
+        finally:
+            termios.tcsetattr(fd, termios.TCSANOW, original)
+
+
+def fixture_path(folder):
+    cava = folder / "cava"
+    cava.write_text(f"#!{sys.executable}\n" + """import math, sys, time
+if "-v" in sys.argv:
+    print("cava 1.0.0")
+    sys.exit()
+start = time.monotonic()
+while True:
+    tick = time.monotonic() - start
+    bands = []
+    for band in range(32):
+        x = band / 31
+        bass = (0.18 + 0.24 * abs(math.sin(tick * 2.8))) * math.exp(-x * 18)
+        sweep = (0.14 + 0.10 * math.cos(tick * 1.79 + band)) * math.exp(-((x - 0.34) * 4)**2)
+        treble = (0.008 + 0.055 * math.sin(tick * 1.8 + x * 12)**2) * math.exp(-((x - 0.79) * 5)**2)
+        bands.append(int((bass + sweep + treble) * 1000))
+    print(";".join(map(str, bands)) + ";", flush=True)
+    time.sleep(1 / 30)
+""")
+    cava.chmod(0o700)
+    return str(folder) + os.pathsep + os.environ.get("PATH", "")
 
 
 def sample(binary, work, scene, fps, size, audio, args):
@@ -128,6 +155,8 @@ def sample(binary, work, scene, fps, size, audio, args):
     env = dict(os.environ, NULL_CONFIG=str(work / "config.toml"),
                NULL_FRAME_REPORT=str(report), NULL_FRAME_WARMUP=str(args.warmup))
     env.pop("NO_COLOR", None)
+    if args.fixture_bands:
+        env["PATH"] = fixture_path(work)
     if not args.visible:
         env.update(TERM="xterm-256color", COLORTERM="truecolor")
     if args.indexed:
@@ -191,7 +220,8 @@ def sample(binary, work, scene, fps, size, audio, args):
                     and first_frame is not None and now >= next_pointer):
                 phase = (now - started) * 1.8
                 x = int(width * (0.50 + 0.35 * math.sin(phase)))
-                y = int(height * (0.72 + 0.13 * math.cos(phase * 0.83)))
+                middle, reach = (0.49, 0.39) if scene == "singularity" else (0.72, 0.13)
+                y = int(height * (middle + reach * math.cos(phase * 0.83)))
                 app.send(f"\x1b[<35;{x + 1};{y + 1}M".encode())
                 next_pointer = now + 0.032
                 pointer_events += int(measured_from is not None)
@@ -227,7 +257,8 @@ def sample(binary, work, scene, fps, size, audio, args):
         raise RuntimeError("Outer terminal resized during measurement. Repeat with a stable window.")
     wall = quit_at - measured_from
     row = json.loads(report.read_text()) if report.exists() else {}
-    row.update(scene=scene, requested_fps=fps, columns=width, rows=height, audio=audio,
+    row.update(audio_source="fixture" if args.fixture_bands else "system" if audio else "off",
+               scene=scene, requested_fps=fps, columns=width, rows=height, audio=audio,
                measured_seconds=round(wall, 3), pty_bytes=reading_bytes,
                pty_kib_s=round(reading_bytes / wall / 1024, 3), input_bytes=input_bytes,
                synthetic_pointer_events=pointer_events, spectrum_style=args.style if scene == "spectrum" else None)
@@ -316,7 +347,9 @@ def main():
     parser.add_argument("--pointer-sweep", action="store_true", help="replay a repeatable mouse path through the scene")
     parser.add_argument("--gpu", action="store_true", help="sample readable macOS GPU counters")
     parser.add_argument("--indexed", action="store_true", help="compare with 256-color escape sequences")
-    parser.add_argument("--audio", action="store_true")
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--audio", action="store_true")
+    sources.add_argument("--fixture-bands", action="store_true", help="use the same procedural frequency bands for each run")
     parser.add_argument("--theme", help="use the same palette for each NULL run")
     parser.add_argument("--wide", action="store_true", help="include a 180×54 headless grid")
     parser.add_argument("--out", type=Path)
@@ -337,6 +370,7 @@ def main():
     scenes = args.scene or ["identity", "rain", "inferno"]
     rates = args.fps or [15, 30, 60]
 
+    args.audio |= args.fixture_bands
     with tempfile.TemporaryDirectory(prefix="null-benchmark-") as folder:
         work = Path(folder)
         (work / "config.toml").write_text(benchmark_config(args.audio))

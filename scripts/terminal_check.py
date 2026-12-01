@@ -306,6 +306,26 @@ def check_shutdown(binary, env, work, config):
                     pass
 
 
+    # A blocked version probe must also be cancellable, before capture starts.
+    marker.unlink(missing_ok=True)
+    cava.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$$" > "$NULL_TEST_HOLDER"\n'
+        "exec /bin/sleep 30\n"
+    )
+    with Session(binary, ["inferno", "--audio-setup"], fixture) as app:
+        app.until(lambda _: marker.exists() and bool(marker.read_text()))
+        probe = int(marker.read_text())
+        app.quit_with()
+        try:
+            os.kill(probe, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            os.kill(probe, signal.SIGTERM)
+            raise AssertionError("CAVA version probe survived NULL")
+
+
 def check_interactive_shell(binary, env):
     command = (
         '"$NULL_TEST_BINARY" rain --no-audio; status=$?; '

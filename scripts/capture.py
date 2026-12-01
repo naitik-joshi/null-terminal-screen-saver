@@ -4,6 +4,7 @@
 import argparse
 import codecs
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15,7 +16,7 @@ import time
 from PIL import Image, ImageDraw, ImageFont
 import pyte
 
-from benchmark import SCENES, grid
+from benchmark import SCENES, fixture_path, grid
 from terminal_check import Session
 
 STYLES = ("mirror", "ribbon", "halo", "terrain")
@@ -23,7 +24,8 @@ BACKDROP = re.compile(rb"\x1b\[48;2;(\d+);(\d+);(\d+)m")
 
 
 def screen_from(binary, scene, dimensions, seconds, palette=None, recording=None,
-                style=None, fixture=False, clock_style=None, system_audio=False):
+                style=None, fixture=False, clock_style=None, system_audio=False,
+                pointer=None, pointer_sweep=False, simulate=False):
     width, height = dimensions
     screen = pyte.Screen(width, height)
     stream = pyte.ByteStream(screen)
@@ -44,33 +46,23 @@ def screen_from(binary, scene, dimensions, seconds, palette=None, recording=None
         config.write_text("cycle = false\nvariant_cycle = false\n")
         env = dict(color, NULL_CONFIG=str(config))
         if fixture:
-            cava = folder / "cava"
-            cava.write_text(f"#!{sys.executable}\n" + """import math, sys, time
-if "-v" in sys.argv:
-    print("cava 1.0.0")
-    sys.exit()
-start = time.monotonic()
-while True:
-    tick = time.monotonic() - start
-    bands = []
-    for band in range(32):
-        x = band / 31
-        bass = (0.18 + 0.24 * abs(math.sin(tick * 2.8))) * math.exp(-x * 18)
-        sweep = (0.14 + 0.10 * math.cos(tick * 1.79 + band)) * math.exp(-((x - 0.34) * 4)**2)
-        treble = (0.008 + 0.055 * math.sin(tick * 1.8 + x * 12)**2) * math.exp(-((x - 0.79) * 5)**2)
-        bands.append(int((bass + sweep + treble) * 1000))
-    print(";".join(map(str, bands)) + ";", flush=True)
-    time.sleep(1 / 30)
-""")
-            cava.chmod(0o700)
-            env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+            env["PATH"] = fixture_path(folder)
         initial = b""
         screen.backdrop = "#070a0e"
         with Session(binary.resolve(), flags, env, width, height) as app:
             start = time.monotonic()
-            while time.monotonic() - start < seconds:
+            next_pointer = start + 0.18
+            while (now := time.monotonic()) - start < seconds:
+                if now >= next_pointer and (pointer or pointer_sweep):
+                    phase = (now - start) * 1.7
+                    x, y = pointer or (0.50 + 0.31 * math.sin(phase), 0.46 + 0.38 * math.cos(phase * 0.75))
+                    app.send(f"\x1b[<35;{int(x * (width - 1)) + 1};{int(y * (height - 1)) + 1}M".encode())
+                    next_pointer = now + 0.055
                 if select.select([app.master], [], [], 0.02)[0]:
                     data = os.read(app.master, 65536)
+                    if simulate and b"\x1b[?1049h" in initial + data:
+                        app.send(b"m")
+                        simulate = False
                     if len(initial) < 640:
                         initial += data[: 640 - len(initial)]
                         if match := BACKDROP.search(initial):
@@ -138,15 +130,20 @@ def main():
     p.add_argument("--style", choices=STYLES)
     p.add_argument("--clock-style", choices=("compact", "large", "flip", "analog", "retro-digital", "outline"))
     p.add_argument("--spectrum-styles", action="store_true",
-                   help="capture all Spectrum styles with clearly synthetic frequency input")
+                   help="capture all Spectrum styles in their resting state, or add --fixture-bands")
     audio = p.add_mutually_exclusive_group()
+    pointer = p.add_mutually_exclusive_group()
+    pointer.add_argument("--pointer", nargs=2, type=float, metavar=("X", "Y"),
+                         help="hold the pointer at viewport fractions between 0 and 1")
+    pointer.add_argument("--pointer-sweep", action="store_true", help="replay a smooth pointer path")
+    audio.add_argument("--simulate", action="store_true", help="press M to capture the app's music simulation")
     audio.add_argument("--system-audio", action="store_true", help="visualize real playback through the configured CAVA backend")
     audio.add_argument("--fixture-bands", action="store_true",
                    help="use deterministic test bands instead of system playback")
     p.add_argument("output", type=Path)
     args = p.parse_args()
-    if args.system_audio and args.spectrum_styles:
-        p.error("--spectrum-styles uses fixture bands; choose a single style for real playback")
+    if args.pointer and not all(0.0 <= value <= 1.0 for value in args.pointer):
+        p.error("--pointer coordinates must be within 0 and 1")
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
     if args.sheet or args.spectrum_styles:
@@ -154,8 +151,9 @@ def main():
         tiles = [as_image(screen_from(args.binary, label if args.sheet else "spectrum",
                  args.grid, args.seconds, args.palette,
                  style=None if args.sheet else label,
-                 fixture=args.spectrum_styles or args.fixture_bands,
-                 clock_style=args.clock_style, system_audio=args.system_audio), args.font, 10)
+                 fixture=args.fixture_bands,
+                 clock_style=args.clock_style, system_audio=args.system_audio,
+                 simulate=args.simulate), args.font, 10)
                  for label in headings]
         w, h = tiles[0].size
         gutter = 8
@@ -171,7 +169,8 @@ def main():
             image.paste(tile, (x, y + label_h))
     else:
         image = as_image(screen_from(args.binary, args.scene, args.grid, args.seconds, args.palette,
-                                     args.cast, args.style, args.fixture_bands, args.clock_style, args.system_audio), args.font, 13)
+                                     args.cast, args.style, args.fixture_bands, args.clock_style, args.system_audio,
+                                     args.pointer, args.pointer_sweep, args.simulate), args.font, 13)
     image.save(args.output, optimize=True)
 
 

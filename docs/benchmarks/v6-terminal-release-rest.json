@@ -1,0 +1,110 @@
+{
+  "transport": "direct",
+  "terminal": "Terminal  TrueColor colour, synchronized updates false",
+  "idle": {
+    "emulator_cpu": 38.559,
+    "emulator_rss_mib": 105.5,
+    "windowserver_cpu": 36.937,
+    "windowserver_rss_mib": 70.531,
+    "columns": 150,
+    "rows": 40,
+    "gpu_samples_pct": [
+      17,
+      15
+    ]
+  },
+  "cases": [
+    {
+      "audio_frames": 0,
+      "bytes": 59363,
+      "coalesced": 0,
+      "completed_fps": 22.453255011842632,
+      "draw_p50_ms": 49.9,
+      "draw_p95_ms": 50.3,
+      "draw_p99_ms": 100.0,
+      "fps": 60.000087003868366,
+      "frames": 482,
+      "mean_work_ms": 0.004968784232365145,
+      "missed": 0,
+      "p50_ms": 16.6,
+      "p95_ms": 17.0,
+      "p99_ms": 18.2,
+      "pointer_frames": 0,
+      "skipped": 302,
+      "slices": 0,
+      "stalls": 0,
+      "syscalls": 180,
+      "writes": 180,
+      "scene": "spectrum",
+      "spectrum_style": "ribbon",
+      "build": "before",
+      "grid": [
+        150,
+        40
+      ],
+      "audio": false,
+      "measured_seconds": 8.006173957997817,
+      "write_kib_s": 7.231405041601639,
+      "gpu_samples_pct": [
+        17,
+        15,
+        17,
+        15
+      ],
+      "emulator_cpu": 39.844,
+      "emulator_rss_mib": 105.781,
+      "windowserver_cpu": 37.096,
+      "windowserver_rss_mib": 70.547,
+      "app_cpu": 0.125,
+      "app_rss_mib": 6.609,
+      "emulator_increment_pp": 1.285,
+      "windowserver_increment_pp": 0.159
+    },
+    {
+      "audio_frames": 0,
+      "bytes": 737,
+      "coalesced": 0,
+      "completed_fps": 1.7470957354956995,
+      "draw_p50_ms": 710.1,
+      "draw_p95_ms": 990.1,
+      "draw_p99_ms": 990.1,
+      "fps": 60.02521776953082,
+      "frames": 482,
+      "mean_work_ms": 0.00830461203319502,
+      "missed": 0,
+      "p50_ms": 16.6,
+      "p95_ms": 17.9,
+      "p99_ms": 22.2,
+      "pointer_frames": 0,
+      "skipped": 468,
+      "slices": 0,
+      "stalls": 0,
+      "syscalls": 14,
+      "writes": 14,
+      "scene": "spectrum",
+      "spectrum_style": "ribbon",
+      "build": "current",
+      "grid": [
+        150,
+        40
+      ],
+      "audio": false,
+      "measured_seconds": 8.010021292007877,
+      "write_kib_s": 0.08981651486190922,
+      "gpu_samples_pct": [
+        17,
+        17,
+        16,
+        14
+      ],
+      "emulator_cpu": 38.327,
+      "emulator_rss_mib": 105.797,
+      "windowserver_cpu": 36.454,
+      "windowserver_rss_mib": 70.578,
+      "app_cpu": 0.25,
+      "app_rss_mib": 6.703,
+      "emulator_increment_pp": -0.232,
+      "windowserver_increment_pp": -0.483
+    }
+  ]
+}

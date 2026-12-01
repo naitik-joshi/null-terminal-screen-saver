@@ -24,20 +24,22 @@ cargo build --release --locked
 
 Use `cargo install --path . --locked` to put `null` on PATH. On Windows, use `target\release\null.exe` in a VT-compatible console.
 
+On macOS, launch from an open shell to return to the same shell with **Q** or **Ctrl+C**. When Finder opens an executable in Terminal.app, the window title can end in `; exit`. The startup shell exits after NULL and Terminal may keep that finished window open according to its profile. A new tab gives you a fresh prompt, or you can change **Terminal → Settings → Profiles → Shell → When the shell exits** yourself.
+
 ## Scenes and recordings
 
 | Scene | Composition | Terminal recording |
 | --- | --- | --- |
 | **Identity** | A large title assembles from particles, settles into a layered face, and briefly separates into colored layers before it reconstructs. | [Before](docs/recordings/identity-before.cast) · [After](docs/recordings/identity.cast) |
-| **Rain** | Three depths of falling glyphs, traveling musical fronts, and a ripple that deflects nearby streams as the pointer moves. | [Rain](docs/recordings/rain.cast) |
+| **Rain** | Three depths of falling glyphs, traveling musical fronts, and glyph streams that carry momentum around the pointer and leave curved wakes. | [Rain interaction](docs/recordings/v6-rain-pointer.cast) |
 | **Inferno** | Interpolated heat, two-tone flames, sparks, and local turbulence under the pointer. | [Inferno](docs/recordings/inferno.cast) |
 | **Dimension** | Sub-cell shading on the torus and sphere, plus the existing wireframe cube. | [Dimension](docs/recordings/dimension.cast) |
-| **Spectrum** | Mirror, Bars, Ribbon, Halo, and Terrain. In Terrain the bright front ridge follows the current spectrum from bass (left) to treble (right). The dimmer slopes behind it preserve recent sound. | [Halo](docs/recordings/halo.cast) · [Terrain](docs/recordings/terrain.cast) |
+| **Spectrum** | Mirror, Ribbon, Halo, and Terrain. Each style settles into its own still composition in silence. In Terrain the bright front ridge follows the current spectrum from bass (left) to treble (right). The dimmer slopes behind it preserve recent sound. | [Halo](docs/recordings/halo.cast) · [Terrain](docs/recordings/terrain.cast) |
 | **Orbit** | Six sunlit planets, cloud bands, moons and a belt of asteroids move through a layered star field. | [Orbit](docs/recordings/orbit.cast) |
 | **Galaxy** | A rotating spiral with dark dust lanes and star clusters embedded in its luminous arms. | [Galaxy](docs/recordings/galaxy.cast) |
-| **Singularity** | A dark central shadow, a thin edge-on accretion disk, and a bright image of its far side bent over the shadow. | [Singularity](docs/recordings/singularity.cast) |
+| **Singularity** | A lensed black hole with shearing gas, orbiting dust and an eased camera. Move the pointer upward to reveal the disk and sideways to change the view. | [Camera sweep](docs/recordings/v6-singularity-camera.cast) |
 
-`null hyperspace` still opens Singularity. Old `scene = "hyperspace"` settings load as Singularity. The captures replay actual terminal output. Terrain was recorded with system music playing. Halo and the five-style contact sheet use repeatable test bands. The legacy names `radial` and `waterfall` select Halo and Terrain in the CLI and TOML. Play a recording with `asciinema play docs/recordings/terrain.cast`. [All five Spectrum styles](docs/images/spectrum-styles.png) · [Terrain before](docs/images/terrain-before.png) · [Terrain after](docs/images/terrain.png) · [Singularity before](docs/images/singularity-before.png) · [Singularity after](docs/images/singularity.png)
+`null hyperspace` and old `scene = "hyperspace"` settings select Singularity. For Spectrum, legacy `bars`, `radial`, and `waterfall` select Mirror, Halo, and Terrain. The images and recordings replay actual terminal output. Play a recording with `asciinema play docs/recordings/v6-singularity-camera.cast`. [Quiet Spectrum styles](docs/images/v6-spectrum-resting.png) · [Singularity edge-on](docs/images/v6-singularity-edge.png) · [Inclined view](docs/images/v6-singularity-inclined.png) · [Rain wake](docs/images/v6-rain-pointer.png)
 
 ## Controls
 
@@ -47,7 +49,8 @@ Use `cargo install --path . --locked` to put `null` on PATH. On Windows, use `ta
 | **Up / Down** | Change intensity |
 | **C / R** | Cycle palettes or pick a random scene |
 | **V / Shift+V** | Next or previous Spectrum style or Dimension object |
-| **A / T** | Toggle audio or identity |
+| **A / T** | Toggle system audio or identity |
+| **M** | Toggle simulated music fallback for this session |
 | **H / F** | Toggle HUD or cycle 60, 30, 15, and Adaptive |
 | **S / ?** | Open settings or help |
 | **Space** | Pause or resume |
@@ -59,6 +62,8 @@ The settings panel uses arrows to navigate and change values, **Enter** to edit 
 The six flagship palettes are **Acid, Mocha Dark, Matrix, Ember, Glacier, and Mono**. Switch on **Extended palettes** in Settings to include all previous palettes in the carousel. Existing selections and command-line identifiers continue to work. Mocha Dark uses Catppuccin Mocha accents on NULL's custom dark background. [Official palette](https://catppuccin.com/palette/) · [License notice](docs/licenses/catppuccin.txt)
 
 ## Audio and information
+
+**M** supplies a rhythmic visual signal during silence. The HUD shows **AUDIO SIMULATED** while it is in use. Real audio automatically takes over and the fallback resumes after playback. Simulation works offline with system capture off and produces no sound.
 
 On macOS, grant your terminal **System Audio Recording Only**, then use **Ctrl+A** in NULL's settings to try CAVA's Core Audio tap. Use **Ctrl+S** to keep the setup or `null spectrum --audio-setup` for one session. Linux and Windows use the existing playback backends. [Audio setup and validation](docs/audio.md)
 
@@ -120,6 +125,6 @@ cargo build --release --locked
 python3 scripts/terminal_check.py
 ```
 
-Terminal.app measurements distinguish scene generation, completed terminal draws, and physical presentation. The optional draw-rate HUD measures completed writes. [V5 performance and known limits](docs/performance-v5.md)
+Terminal.app measurements distinguish scene generation, completed terminal draws, and physical presentation. The optional draw-rate HUD measures completed writes. [V6 performance and known limits](docs/performance-v6.md) · [V5 baseline report](docs/performance-v5.md)
 
 Identity draws on the portfolio's timed reveal and uses Space Grotesk glyph masks. [Portfolio](https://naitikjoshi.com.np/) · [Font notice](docs/licenses/space-grotesk.txt) · [MIT license](LICENSE)

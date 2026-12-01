@@ -21,7 +21,9 @@ The Core Audio tap setup follows [CAVA 1.0.0's tap implementation](https://githu
 
 ## Verify playback
 
-In the authorized Terminal.app tab with music playing, run `./target/release/null spectrum --audio-setup`. Press **H** to confirm **AUDIO LIVE** if the HUD is hidden. Press **V** or **Shift+V** to move through the five visualization styles. Use the arrow keys to visit other scenes. In Identity, look for a bass-driven expansion and a short chromatic separation at a transient. In Rain, listen for the difference between stream acceleration, a traveling density front, and brief flashes. Pause playback to see each scene settle toward ambient motion.
+In the authorized Terminal.app tab with music playing, run `./target/release/null spectrum --audio-setup`. Press **H** to confirm **AUDIO LIVE** if the HUD is hidden. Press **V** or **Shift+V** to move through the four visualization styles. Use the arrow keys to visit other scenes. In Identity, look for a bass-driven expansion and a short chromatic separation at a transient. In Rain, listen for the difference between stream acceleration, a traveling density front, and brief flashes. Pause playback to see each scene settle toward ambient motion.
+
+Press **M** during silence to try the offline music fallback. The HUD shows **AUDIO SIMULATED**. Start real playback and it changes to **AUDIO LIVE**, then returns to simulation after audio settles. **A** controls system capture separately. Simulation is session-only and produces no sound.
 
 ## Verification
 
