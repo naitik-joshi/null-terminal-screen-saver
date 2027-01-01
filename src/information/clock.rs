@@ -237,7 +237,7 @@ pub fn analog(
         );
     }
     let mut masks = [[0_u8; 25]; 13];
-    let mut inks = [[0_u8; 25]; 13];
+    let mut inks = [[0_u16; 25]; 13];
     let count = if config.clock_seconds { 3 } else { 2 };
     for index in (0..count).rev() {
         let fraction = [0.46, 0.72, 0.83][index];

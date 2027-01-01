@@ -2,7 +2,7 @@
 use super::{SceneFrame, hash};
 use crate::{
     terminal::Frame,
-    theme::{INK, shade},
+    theme::{INK, Ink, light_of, shade},
 };
 use std::f32::consts::TAU;
 
@@ -65,15 +65,7 @@ impl Light {
         }
     }
 
-    fn ink(
-        self,
-        gas: &[u8],
-        spin: &[f32; RADII],
-        yaw: f32,
-        strength: f32,
-        treble: f32,
-        old: u8,
-    ) -> u8 {
+    fn ink(self, gas: &[u8], spin: &[f32; RADII], yaw: f32, strength: f32, treble: f32) -> Ink {
         if self.flux == 0.0 {
             return INK;
         }
@@ -94,14 +86,7 @@ impl Light {
         } else {
             usize::from(self.lane)
         };
-        if old > 0
-            && usize::from((old - 1) / 12) == lane
-            && (f32::from((old - 1) % 12) - level * 11.0).abs() < 0.74
-        {
-            old
-        } else {
-            shade(lane, level)
-        }
+        shade(lane, level)
     }
 }
 
@@ -271,7 +256,7 @@ pub(super) struct Singularity {
     projection: Camera,
     grid: (i32, i32),
     tiles: Vec<Tile>,
-    inks: Vec<[u8; 2]>,
+    inks: Vec<[Ink; 2]>,
     gas: Gas,
     motes: Vec<Mote>,
 }
@@ -385,18 +370,17 @@ impl Singularity {
         } in &self.tiles
         {
             let last = &mut self.inks[(y * f.w + x) as usize];
-            let paint = |pixel: Sample, old| {
+            let paint = |pixel: Sample| {
                 pixel.light.ink(
                     &self.gas.texture,
                     &self.gas.spin,
                     yaw,
                     strength,
                     ctx.audio.treble,
-                    old,
                 )
             };
-            let a = paint(upper, last[0]);
-            let b = paint(lower, last[1]);
+            let a = paint(upper);
+            let b = paint(lower);
             *last = [a, b];
             if a == INK && b == INK && !(upper.shadow || lower.shadow) {
                 continue;
@@ -406,7 +390,7 @@ impl Singularity {
                 let ch = if ink == INK {
                     ' '
                 } else {
-                    b".,:;+=oxO#%@"[((ink - 1) % 12) as usize] as char
+                    b".,:;+=oxO#%@"[(light_of(ink) * 11.0) as usize] as char
                 };
                 f.put(x, y, ch, ink);
             } else {
@@ -446,6 +430,7 @@ mod tests {
             time: 0.0,
             dt: 1.0 / 60.0,
             mouse: Some((140, 4)),
+            click: None,
         };
         camera.advance(&ctx, 150, 40);
         assert!((0.125..0.20).contains(&camera.tilt));

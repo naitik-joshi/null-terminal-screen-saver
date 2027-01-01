@@ -1,5 +1,8 @@
 use super::{Rng, SceneFrame, hash};
-use crate::{terminal::Frame, theme::shade};
+use crate::{
+    terminal::Frame,
+    theme::{Ink, RAMP, shade},
+};
 
 // Rain's simulation uses row units on both axes.
 const CELL_WIDTH: f32 = 0.52;
@@ -11,7 +14,7 @@ struct Stream {
     length: i32,
     layer: usize,
     key: u32,
-    tones: Vec<u8>,
+    tones: Vec<Ink>,
     trail: Vec<f32>,
     motion: Option<Motion>,
 }
@@ -270,8 +273,8 @@ impl Rain {
                 let last = &mut stream.tones[y as usize];
                 let ink = shade(accent, light);
                 let keep = *last > 0
-                    && (*last - 1) / 12 == (ink - 1) / 12
-                    && (f32::from((*last - 1) % 12) - light * 11.0).abs() < 0.88;
+                    && (*last - 1) / RAMP as Ink == (ink - 1) / RAMP as Ink
+                    && (f32::from((*last - 1) % RAMP as Ink) - light * 23.0).abs() < 1.7;
                 if !keep {
                     *last = ink;
                 }
@@ -301,6 +304,7 @@ mod tests {
                 time: tick as f32 / 60.0,
                 dt: 1.0 / 60.0,
                 mouse: None,
+                click: None,
             };
             a.clear();
             b.clear();

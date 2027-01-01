@@ -3,7 +3,7 @@ use std::f32::consts::TAU;
 use super::{Rng, SceneFrame, hash};
 use crate::{
     terminal::Frame,
-    theme::{INK, shade},
+    theme::{INK, Ink, shade},
 };
 
 const ASPECT: f32 = 1.94;
@@ -21,7 +21,7 @@ pub struct Cosmos {
     circle: [Point; POINTS],
     sky: [SkyPoint; 896],
     belt: [(Point, f32); 220],
-    nebula: Vec<(i32, i32, u8)>,
+    nebula: Vec<(i32, i32, Ink)>,
     nebula_grid: (i32, i32),
     camera: Point,
     orbit_time: f32,
@@ -390,6 +390,6 @@ fn sphere(
     }
 }
 
-fn put(f: &mut Frame, p: Point, glyph: char, ink: u8) {
+fn put(f: &mut Frame, p: Point, glyph: char, ink: Ink) {
     f.put(p.0.round() as i32, p.1.round() as i32, glyph, ink);
 }

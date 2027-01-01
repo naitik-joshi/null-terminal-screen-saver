@@ -3,7 +3,7 @@ use std::f32::consts::{PI, TAU};
 use crate::{
     config::{DimensionObject, Palette},
     terminal::Frame,
-    theme::{INK, shade},
+    theme::{INK, Ink, RAMP, shade},
 };
 
 use super::SceneFrame;
@@ -30,8 +30,7 @@ pub struct Dimension {
     cube: Vec<Surface>,
     vertices: Vec<Vertex>,
     depth: Vec<f32>,
-    colors: Vec<u8>,
-    last_tones: Vec<u8>,
+    colors: Vec<Ink>,
     mesh_size: usize,
     pointer: f32,
     theta: f32,
@@ -84,8 +83,6 @@ impl Dimension {
         self.depth.resize(cells, f32::NEG_INFINITY);
         self.depth.fill(f32::NEG_INFINITY);
         if detailed {
-            std::mem::swap(&mut self.colors, &mut self.last_tones);
-            self.last_tones.resize(cells, INK);
             self.colors.resize(cells, INK);
             self.colors.fill(INK);
         }
@@ -198,7 +195,6 @@ impl Dimension {
                 rows,
                 depth: &mut self.depth,
                 tones: &mut self.colors,
-                previous: &self.last_tones,
                 blend,
                 exposure,
                 rainbow: (ctx.config.theme == Palette::Rgb).then_some(phase),
@@ -230,7 +226,7 @@ impl Dimension {
                         // Reduce narrow single-cell seams inside the surface while
                         // retaining sub-cell detail at the lit limb and silhouette.
                         let (hi, lo) = (upper.max(lower), upper.min(lower));
-                        if (hi - 1) / 12 == (lo - 1) / 12 {
+                        if (hi - 1) / RAMP as Ink == (lo - 1) / RAMP as Ink {
                             f.put(x as i32, row, '█', lo.midpoint(hi));
                         } else {
                             f.halves(x as i32, row, upper, lower);
@@ -250,8 +246,7 @@ struct Raster<'a> {
     width: i32,
     rows: i32,
     depth: &'a mut [f32],
-    tones: &'a mut [u8],
-    previous: &'a [u8],
+    tones: &'a mut [Ink],
     blend: f32,
     exposure: f32,
     rainbow: Option<f32>,
@@ -295,22 +290,14 @@ impl Raster<'_> {
                     None => 1,
                 };
                 let level = (light + self.exposure).clamp(0.0, 1.0) * self.blend;
-                let old = self.previous[at];
-                self.tones[at] = if old > 0
-                    && usize::from(old - 1) / 12 == lane
-                    && (((old - 1) % 12) as f32 - level * 11.0).abs() < 0.79
-                {
-                    old
-                } else {
-                    shade(lane, level)
-                };
+                self.tones[at] = shade(lane, level);
             }
         }
     }
 }
 
-fn close_tones(a: u8, b: u8) -> bool {
-    a != INK && b != INK && (a - 1) / 12 == (b - 1) / 12 && a.abs_diff(b) <= 2
+fn close_tones(a: Ink, b: Ink) -> bool {
+    a != INK && b != INK && (a - 1) / RAMP as Ink == (b - 1) / RAMP as Ink && a.abs_diff(b) <= 3
 }
 
 fn geometry(segments: usize) -> (Vec<Surface>, Vec<Surface>, Vec<Surface>) {

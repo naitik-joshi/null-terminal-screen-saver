@@ -3,7 +3,7 @@
 use super::{SceneFrame, hash};
 use crate::{
     terminal::Frame,
-    theme::{INK, shade},
+    theme::{INK, light_of, shade},
 };
 
 const SIDE: usize = 256;
@@ -124,7 +124,12 @@ impl Galaxy {
                 }
                 if ctx.config.ascii {
                     let v = if a != INK { a } else { b };
-                    f.put(x, y, b".,:;+=oxO#%@"[((v - 1) % 12) as usize] as char, v);
+                    f.put(
+                        x,
+                        y,
+                        b".,:;+=oxO#%@"[(light_of(v) * 11.0) as usize] as char,
+                        v,
+                    );
                 } else {
                     f.halves(x, y, a, b);
                 }

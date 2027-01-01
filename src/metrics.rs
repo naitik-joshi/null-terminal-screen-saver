@@ -151,7 +151,7 @@ impl FrameReport {
         let count = transport.completed - initial.completed;
         let payload = serde_json::json!({
             "frames": self.frames, "skipped": self.skipped, "coalesced": self.coalesced,
-            "missed": self.missed, "audio_frames": self.audio_frames, "pointer_frames": self.pointer_frames, "writes": count, "slices": transport.slices - initial.slices,
+            "missed": self.missed, "audio_frames": self.audio_frames, "pointer_frames": self.pointer_frames, "writes": count,
             "syscalls": transport.writes - initial.writes, "bytes": transport.bytes - initial.bytes,
             "stalls": transport.stalls - initial.stalls, "fps": self.generated_at.count as f64 / seconds,
             "completed_fps": count as f64 / seconds, "p50_ms": self.generated_at.percentile(50),

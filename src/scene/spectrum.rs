@@ -4,7 +4,7 @@ use crate::{
     audio::BANDS,
     config::{SpectrumColor, SpectrumStyle},
     terminal::Frame,
-    theme::shade,
+    theme::{Ink, shade},
 };
 
 use super::SceneFrame;
@@ -485,7 +485,7 @@ impl Spectrum {
     }
 }
 
-fn color(ctx: &SceneFrame<'_>, position: f32, amplitude: f32, light: f32, lane: usize) -> u8 {
+fn color(ctx: &SceneFrame<'_>, position: f32, amplitude: f32, light: f32, lane: usize) -> Ink {
     let tone = match ctx.config.spectrum_color {
         SpectrumColor::Global => lane,
         SpectrumColor::Single => 5,
@@ -523,6 +523,7 @@ mod tests {
                 time: 0.0,
                 dt: 0.1,
                 mouse: None,
+                click: None,
             };
             scene.draw(&mut frame, &ctx);
             assert!(frame.occupied() > 65);
@@ -564,6 +565,7 @@ mod tests {
                 ..Signal::default()
             },
             mouse: None,
+            click: None,
             dt: 0.0,
             time: 0.0,
         };
@@ -602,6 +604,7 @@ mod tests {
                     config: &config,
                     audio,
                     mouse: None,
+                    click: None,
                 },
             );
         }

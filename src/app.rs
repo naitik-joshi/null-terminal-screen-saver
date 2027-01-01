@@ -5,24 +5,84 @@ use std::{
 };
 
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind},
+    event::{
+        self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+    },
     terminal,
 };
 
 use crate::{
     audio::Audio,
-    config::{Cli, Config, FrameRate, Mode, Palette, Store, step},
+    config::{Cli, Config, FrameRate, Mode, Store, step},
+    cycle::Cycle,
     identity::Typography,
+    information::Information,
     metrics::FrameReport,
-    scene::{Rng, SceneFrame, Scenes},
+    scene::{Look, Rng, SceneFrame, Scenes},
     settings::{Settings, SettingsAction},
     terminal::{Frame, Renderer, Terminal, viewport_origin},
     theme::{ColorMode, Colors, shade},
 };
 
-const TRANSITION_SECONDS: f32 = 0.26;
+/// How long the old picture takes to leave and the new one to arrive.
+const LEAVE: f32 = 0.20;
+const ARRIVE: f32 = 0.46;
+/// The pointer stops counting as present after resting this long.
+const POINTER_REST: Duration = Duration::from_millis(2400);
+const RESIZE_SETTLE: Duration = Duration::from_millis(45);
 
-pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
+/// A scene change: the old picture dissolves in its own colours, then the new
+/// one opens in its own.
+enum Cut {
+    Done,
+    Leaving(Box<Config>, f32),
+    Arriving(f32),
+}
+
+enum Flow {
+    Continue,
+    Quit,
+}
+
+struct App<'a> {
+    cli: &'a Cli,
+    store: Store,
+    saved: Config,
+    config: Config,
+    rng: Rng,
+    capture: Audio,
+    scenes: Scenes,
+    typography: Typography,
+    info: Information,
+    cycling: Cycle,
+    settings: Option<Settings>,
+    notice: Notice,
+    size: (u16, u16),
+    resizing: Option<(u16, u16, Instant)>,
+    frame: Frame,
+    renderer: Renderer,
+    color_mode: ColorMode,
+    look: Look,
+    colors: Colors,
+    cut: Cut,
+    pointer: Option<(i32, i32)>,
+    pointer_at: Instant,
+    click: Option<(i32, i32)>,
+    time: f32,
+    last: Instant,
+    next: Instant,
+    pacing: Pacing,
+    paused: bool,
+    help: bool,
+    /// Something outside the animation changed and needs drawing now.
+    dirty: bool,
+    /// A composed frame is waiting for the terminal to take the previous one.
+    queued: bool,
+    hud: Hud,
+    report: Option<FrameReport>,
+}
+
+pub fn run(cli: &Cli, store: Store, saved: Config) -> io::Result<()> {
     let mut config = cli.apply(saved.clone());
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -32,451 +92,69 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     if cli.shuffle || (config.shuffle && !cli.has_scene()) {
         config.scene = step(config.scene, (rng.next() % Mode::COUNT) as isize);
     }
-
     #[cfg(unix)]
-    let shutdown = {
-        use std::sync::{Arc, atomic::AtomicBool};
-        let flag = Arc::new(AtomicBool::new(false));
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            signal_hook::flag::register(signal, Arc::clone(&flag))?;
-        }
-        flag
-    };
+    let waiter = crate::terminal::Waiter::new()?;
 
     // Restore the terminal first on early returns and during panic unwinding.
-    let mut capture = Audio::new(seed);
+    let capture = Audio::new(seed);
     let mut screen = Terminal::enter()?;
     screen.mouse(config.mouse || config.exit_on_input);
     // Subscribe before sizing so an immediate resize cannot be missed.
     event::poll(Duration::ZERO)?;
-    let (mut w, mut h) = terminal::size()?;
-    let mut frame = Frame::new(w, h);
-    let mut outgoing = Frame::new(w, h);
-    let mut renderer = Renderer::new(w, h);
-    let mut color_mode = ColorMode::detect(config.ascii);
-    let mut palette = scene_palette(&config);
-    let mut colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
-    let mut scenes = Scenes::new(seed);
-    let mut typography = Typography::default();
-    capture.configure(&config, true);
+    let size = terminal::size()?;
+    let mut app = App::new(cli, store, saved, config, rng, capture, size, seed);
+    app.capture.configure(&app.config, true);
 
-    let mut mouse = None;
-    let mut pointer_at = Instant::now();
-    let mut time = 0.0;
-    let mut transition = 1.0_f32;
-    let mut cycling = crate::cycle::Cycle::default();
-    let mut paused = false;
-    let mut help = false;
-    let mut settings = cli.settings.then(|| {
-        let mut panel = Settings::new(&config);
-        panel.message.clone_from(&store.warning);
-        panel
-    });
-    let mut dirty = true;
-    let mut last = Instant::now();
-    let mut next = last;
-    let mut info = crate::information::Information::new(last, store.path.as_deref());
-    let mut hud = String::with_capacity(96);
-    let mut hud_key = None;
-    let mut draw_sample = (last, 0_u64, 0_u32);
-    let mut pacing = Pacing::new(config.fps, last);
-    let mut notice = Notice::new(last, store.warning.as_deref());
-    let mut report = FrameReport::from_env();
-    let mut resizing = None;
-    let mut queued = false;
-
-    loop {
+    'session: loop {
         #[cfg(unix)]
-        if shutdown.load(std::sync::atomic::Ordering::Relaxed) || crate::terminal::input_closed() {
+        if waiter.quit.load(std::sync::atomic::Ordering::Relaxed) || crate::terminal::input_closed()
+        {
             break;
         }
         let now = Instant::now();
-        if let Some((width, height, due)) = resizing
-            && now >= due
-        {
-            resizing = None;
-            if (w, h) != (width, height) {
-                (w, h) = (width, height);
-                frame.resize(w, h);
-                outgoing.resize(w, h);
-                renderer.resize(w, h);
-                queued = false;
-                let mode = ColorMode::detect(config.ascii);
-                if mode != color_mode {
-                    color_mode = mode;
-                    palette = scene_palette(&config);
-                    colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
-                }
-            }
-            transition = 1.0;
-            dirty = true;
+        app.tick(now);
+        // Compose against wall time. While bytes drain, keep only the latest
+        // picture. The sequence in flight stays intact across a resize.
+        let ready = app.renderer.ready(&screen)?;
+        if let Some(report) = &mut app.report {
+            report.completed(app.renderer.stats);
         }
-        let playing = !paused && !help;
-        let opted_in =
-            saved.weather && config.weather && saved.weather_location == config.weather_location;
-        if info.update(now, &config, opted_in) && !playing {
-            dirty = true;
+        if app.resizing.is_none() && (app.dirty || (app.playing() && now >= app.next)) {
+            app.compose(now);
         }
-        if notice.expire(now) && !playing {
-            dirty = true;
-        }
-        // Compose against wall time. While VT bytes drain, keep only the latest
-        // composed state. The in-flight sequence remains intact across resize.
-        let ready = renderer.ready(&screen, now)?;
-        if let Some(report) = &mut report {
-            report.completed(renderer.stats);
-        }
-        if resizing.is_none() && (dirty || (playing && now >= next)) {
-            let scheduled = playing && now >= next;
-            let coalesced = queued;
-            let period = pacing.period();
-            let missed = if scheduled {
-                now.duration_since(next).as_nanos() / period.as_nanos()
-            } else {
-                0
-            };
-            let missed = missed.min(u128::from(u32::MAX)) as u32;
-            let logical = next + period * missed;
-            let elapsed = if scheduled {
-                let elapsed = logical.saturating_duration_since(last).as_secs_f32();
-                last = logical;
-                elapsed
-            } else {
-                0.0
-            };
-            let dt = elapsed.min(0.2);
-            if scheduled {
-                time = (time + elapsed).min(32_768.0);
-                // Preserve fractional precision across long sessions.
-                if time >= 32_768.0 {
-                    time = 0.0;
-                }
-                if settings.is_none() {
-                    let locked = cli.variant_locked(config.scene);
-                    if cycling.tick(&mut config, elapsed.min(0.5), locked) {
-                        outgoing.copy_from(&frame);
-                        transition = 0.0;
-                    }
-                }
-            }
-            let selected = scene_palette(&config);
-            if selected != palette {
-                palette = selected;
-                colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
-                renderer.invalidate();
-            }
-            frame.clear();
-            let (audio, audio_status) = capture.sample(dt, config.sensitivity);
-            let active_pointer = (now.saturating_duration_since(pointer_at)
-                < Duration::from_secs(2))
-            .then_some(mouse)
-            .flatten();
-            let context = SceneFrame {
-                dt,
-                time,
-                config: &config,
-                audio,
-                mouse: active_pointer,
-            };
-            scenes.draw(&mut frame, &context);
-            typography.draw(&mut frame, config.scene, &config, time, audio);
-            info.draw(&mut frame, &config, now);
-            frame.transition(&outgoing, transition);
-            transition = (transition + dt / TRANSITION_SECONDS).min(1.0);
-            let elapsed = now.saturating_duration_since(draw_sample.0);
-            if elapsed >= Duration::from_secs(1) {
-                let transferred = renderer.stats.completed - draw_sample.1;
-                draw_sample = (
-                    now,
-                    renderer.stats.completed,
-                    (transferred as f64 / elapsed.as_secs_f64()).round() as u32,
-                );
-            }
-            if config.hud || config.show_fps || paused {
-                let label = config.scene.name();
-                let audio = if paused { "PAUSED" } else { audio_status };
-                let draws = if paused { 0 } else { draw_sample.2 };
-                let key = (label, draws, audio, config.hud, config.show_fps);
-                if hud_key != Some(key) {
-                    hud_key = Some(key);
-                    hud.clear();
-                    if config.hud || paused {
-                        let _ = write!(hud, "{label}  /  {audio}");
-                    }
-                    if config.show_fps {
-                        if !hud.is_empty() {
-                            hud.push_str("  /  ");
-                        }
-                        let _ = write!(hud, "{draws} draws/s");
-                    }
-                }
-                frame.text(
-                    1,
-                    frame.h - 1,
-                    &hud,
-                    frame.w - 2,
-                    shade(4, 0.75),
-                    config.ascii,
-                );
-            }
-            if !notice.text.is_empty() {
-                let y = frame.h - 1 - i32::from(config.hud || config.show_fps || paused);
-                frame.text(
-                    1,
-                    y,
-                    &notice.text,
-                    frame.w - 2,
-                    shade(0, 0.76),
-                    config.ascii,
-                );
-            }
-            if help {
-                draw_help(&mut frame, config.ascii);
-            }
-            if let Some(panel) = &mut settings {
-                panel.draw(&mut frame, &config, capture.backend_status());
-            }
-            queued = true;
-            if scheduled {
-                let work = now.elapsed();
-                if let Some(report) = &mut report {
-                    report.generated(now, work, coalesced, missed, renderer.stats);
-                    report.activity(audio.presence, active_pointer.is_some());
-                }
-                let adapted = pacing.observe(now, work, coalesced);
-                next = if adapted {
-                    now + pacing.period()
-                } else {
-                    logical + period
-                };
-            }
-            dirty = false;
-        }
-        if queued && ready && resizing.is_none() {
-            let bytes = renderer.draw(&mut screen, &frame, &colors, now)?;
-            if let Some(report) = &mut report {
-                report.completed(renderer.stats);
+        if app.queued && ready && app.resizing.is_none() {
+            app.renderer.patient = app.playing();
+            let bytes = app.renderer.draw(&mut screen, &app.frame, &app.colors)?;
+            if let Some(report) = &mut app.report {
+                report.completed(app.renderer.stats);
                 if bytes == 0 {
                     report.unchanged();
                 }
             }
-            queued = false;
+            app.queued = false;
         }
 
-        let draw = if dirty {
-            now
-        } else if playing {
-            next
-        } else {
-            now + Duration::from_secs(30)
-        };
-        let mut deadline = renderer.deadline(draw);
-        if let Some(due) = info.deadline(&config) {
-            deadline = deadline.min(due);
-        }
-        if !notice.text.is_empty() {
-            deadline = deadline.min(notice.until);
-        }
-        if let Some((_, _, due)) = resizing {
-            deadline = renderer.deadline(due);
-        }
-        let wait = deadline.saturating_duration_since(Instant::now());
+        let wait = app.deadline(now).saturating_duration_since(Instant::now());
         #[cfg(unix)]
-        let wait = wait.min(Duration::from_millis(250));
-        if !event::poll(wait)? {
-            continue;
+        let input = waiter.wait(wait, app.renderer.in_flight().then(|| screen.fd()));
+        #[cfg(windows)]
+        let input = event::poll(wait)?;
+        // Take everything that has arrived. Pointer motion comes in bursts, and
+        // the reader ignores its buffer when asked to wait for no time at all.
+        while input && event::poll(Duration::from_micros(40))? {
+            if matches!(app.handle(event::read()?, now), Flow::Quit) {
+                break 'session;
+            }
         }
-        match event::read()? {
-            Event::Key(key) if key.kind != KeyEventKind::Release => {
-                let code = match key.code {
-                    KeyCode::Char(ch) => KeyCode::Char(ch.to_ascii_lowercase()),
-                    other => other,
-                };
-                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                let editing = settings.as_ref().is_some_and(Settings::editing);
-                let quick_exit = config.exit_on_input && settings.is_none() && !help;
-                if quick_exit
-                    || code == KeyCode::Char('q') && !editing
-                    || code == KeyCode::Char('c') && ctrl
-                {
-                    break;
-                }
-
-                let old = View::from(&config);
-                if let Some(panel) = &mut settings {
-                    match panel.key(&mut config, key) {
-                        SettingsAction::Continue => {}
-                        SettingsAction::RetryAudio => {
-                            capture.retry(&config);
-                            panel.message =
-                                Some("Audio setup / retry. Ctrl+S to keep this preference".into());
-                        }
-                        SettingsAction::Cancel => {
-                            config = settings.take().expect("settings panel").cancel();
-                            notice.set("Settings cancelled");
-                        }
-                        SettingsAction::Save => {
-                            let merged = panel.merged(&config, &saved);
-                            match store.save(&merged) {
-                                Ok(()) => {
-                                    saved = merged;
-                                    settings = None;
-                                    notice.set("Settings saved");
-                                }
-                                Err(error) => {
-                                    panel.message = Some(format!("Save failed: {error}"));
-                                    panel.preview = false;
-                                }
-                            }
-                        }
-                    }
-                } else if help {
-                    if matches!(code, KeyCode::Esc | KeyCode::Char('?')) {
-                        help = false;
-                        last = Instant::now();
-                        next = last;
-                        pacing.restart(last);
-                    } else {
-                        continue;
-                    }
-                } else {
-                    match code {
-                        KeyCode::Left => config.scene = step(config.scene, -1),
-                        KeyCode::Right => config.scene = step(config.scene, 1),
-                        KeyCode::Up | KeyCode::Down => {
-                            config.intensity = if code == KeyCode::Up {
-                                config.intensity.saturating_add(5).min(100)
-                            } else {
-                                config.intensity.saturating_sub(5)
-                            };
-                            notice.print(format_args!("Intensity {}%", config.intensity));
-                        }
-                        KeyCode::Char('c') => {
-                            config.theme = config.theme.cycle(1, config.extended_palettes);
-                            notice.print(format_args!("{} palette", config.theme.name()));
-                        }
-                        KeyCode::Char('a') => {
-                            config.audio = !config.audio;
-                            notice.set(if config.audio {
-                                "System audio on"
-                            } else {
-                                "System audio off"
-                            });
-                        }
-                        KeyCode::Char('m') => {
-                            notice.set(if capture.toggle_simulation() {
-                                "Simulated music on"
-                            } else {
-                                "Simulated music off"
-                            });
-                        }
-                        KeyCode::Char('v') => {
-                            let previous = key.modifiers.contains(KeyModifiers::SHIFT)
-                                || key.code == KeyCode::Char('V');
-                            if let Some(name) =
-                                cycling.manual(&mut config, if previous { -1 } else { 1 })
-                            {
-                                outgoing.copy_from(&frame);
-                                transition = 0.0;
-                                notice.set(name);
-                            }
-                        }
-                        KeyCode::Char('r') => {
-                            config.scene =
-                                step(config.scene, 1 + (rng.next() % (Mode::COUNT - 1)) as isize)
-                        }
-                        KeyCode::Char('t') => config.identity.visible = !config.identity.visible,
-                        KeyCode::Char('h') => config.hud = !config.hud,
-                        KeyCode::Char('f') => {
-                            config.fps = step(config.fps, 1);
-                            if config.fps == FrameRate::Adaptive {
-                                notice.set("Adaptive frame rate");
-                            } else {
-                                notice.print(format_args!("{} FPS", config.fps.fps()));
-                            }
-                        }
-                        KeyCode::Char('s') => {
-                            let mut panel = Settings::new(&config);
-                            panel.message.clone_from(&store.warning);
-                            settings = Some(panel);
-                            transition = 1.0;
-                        }
-                        KeyCode::Char(' ') => {
-                            paused = !paused;
-                            last = Instant::now();
-                            next = last;
-                            pacing.restart(last);
-                        }
-                        KeyCode::Char('?') => help = true,
-                        _ => continue,
-                    }
-                }
-
-                if old.scene != config.scene {
-                    cycling.enter();
-                    if paused
-                        || settings.is_some()
-                        || old.theme != config.theme
-                        || old.ascii != config.ascii
-                    {
-                        transition = 1.0;
-                    } else {
-                        outgoing.copy_from(&frame);
-                        transition = 0.0;
-                    }
-                }
-                if old.theme != config.theme || old.ascii != config.ascii {
-                    color_mode = ColorMode::detect(config.ascii);
-                    palette = scene_palette(&config);
-                    colors = Colors::new(palette.0, color_mode, palette.1, palette.2);
-                    renderer.invalidate();
-                    transition = 1.0;
-                }
-                if old.fps != config.fps {
-                    let now = Instant::now();
-                    pacing = Pacing::new(config.fps, now);
-                    next = now;
-                }
-                capture.configure(&config, !paused && !help);
-                screen.mouse(config.mouse || config.exit_on_input && settings.is_none());
-                if !config.mouse {
-                    mouse = None;
-                }
-                dirty = true;
-            }
-            Event::Paste(text) => {
-                if let Some(panel) = &mut settings {
-                    panel.paste(&mut config, &text);
-                    dirty = panel.editing();
-                } else if config.exit_on_input && !help {
-                    break;
-                }
-            }
-            Event::Mouse(event) => {
-                if config.exit_on_input
-                    && settings.is_none()
-                    && !help
-                    && !matches!(event.kind, MouseEventKind::Up(_))
-                {
-                    break;
-                }
-                if config.mouse && resizing.is_none() {
-                    let origin = viewport_origin(w, h);
-                    let x = i32::from(event.column) - i32::from(origin.0);
-                    let y = i32::from(event.row) - i32::from(origin.1);
-                    pointer_at = now;
-                    mouse =
-                        ((0..frame.w).contains(&x) && (0..frame.h).contains(&y)).then_some((x, y));
-                }
-            }
-            Event::Resize(width, height) if (width, height) != (w, h) || resizing.is_some() => {
-                resizing = Some((width, height, Instant::now() + Duration::from_millis(45)));
-                mouse = None;
-            }
-            _ => {}
-        }
+        screen.mouse(app.config.mouse || app.config.exit_on_input && app.settings.is_none());
     }
     drop(screen);
+    let App {
+        capture,
+        report,
+        renderer,
+        ..
+    } = app;
     drop(capture);
     if let Some(report) = report {
         report.write(renderer.stats)?;
@@ -484,47 +162,526 @@ pub fn run(cli: &Cli, mut store: Store, mut saved: Config) -> io::Result<()> {
     Ok(())
 }
 
-fn scene_palette(config: &Config) -> (Palette, Option<Mode>, Option<Palette>) {
-    let (palette, scene) = match (config.theme, config.scene) {
-        (Palette::Acid, Mode::Inferno) => (Palette::Amber, None),
-        (Palette::Acid, scene @ (Mode::Orbit | Mode::Galaxy | Mode::Singularity)) => {
-            (Palette::Acid, Some(scene))
-        }
-        (
-            Palette::Mocha
-            | Palette::MochaDark
-            | Palette::Macchiato
-            | Palette::Frappe
-            | Palette::Latte
-            | Palette::Ember
-            | Palette::Glacier,
-            scene,
-        ) => (config.theme, Some(scene)),
-        _ => (config.theme, None),
-    };
-    let accents = if config.scene == Mode::Spectrum {
-        crate::theme::spectrum_accents(config.spectrum_color, config.spectrum_palette)
-    } else {
-        None
-    };
-    (palette, scene, accents)
-}
-
-struct View {
-    scene: Mode,
-    theme: crate::config::Palette,
-    ascii: bool,
-    fps: FrameRate,
-}
-
-impl From<&Config> for View {
-    fn from(config: &Config) -> Self {
+impl<'a> App<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        cli: &'a Cli,
+        store: Store,
+        saved: Config,
+        config: Config,
+        rng: Rng,
+        capture: Audio,
+        size: (u16, u16),
+        seed: u32,
+    ) -> Self {
+        let now = Instant::now();
+        let color_mode = ColorMode::detect(config.ascii);
+        let look = Look::of(&config);
+        let settings = cli.settings.then(|| {
+            let mut panel = Settings::new(&config);
+            panel.message.clone_from(&store.warning);
+            panel
+        });
         Self {
-            scene: config.scene,
-            theme: config.theme,
-            ascii: config.ascii,
-            fps: config.fps,
+            cli,
+            rng,
+            capture,
+            scenes: Scenes::new(seed),
+            typography: Typography::default(),
+            info: Information::new(now, store.path.as_deref()),
+            cycling: Cycle::default(),
+            settings,
+            notice: Notice::new(now, store.warning.as_deref()),
+            size,
+            resizing: None,
+            frame: Frame::new(size.0, size.1),
+            renderer: Renderer::new(size.0, size.1),
+            color_mode,
+            look,
+            colors: Colors::new(&look.scheme(), color_mode),
+            cut: Cut::Arriving(0.0),
+            pointer: None,
+            pointer_at: now,
+            click: None,
+            time: 0.0,
+            last: now,
+            next: now,
+            pacing: Pacing::new(config.fps, now),
+            paused: false,
+            help: false,
+            dirty: true,
+            queued: false,
+            hud: Hud::new(now),
+            report: FrameReport::from_env(),
+            store,
+            saved,
+            config,
         }
+    }
+
+    fn playing(&self) -> bool {
+        !self.paused && !self.help
+    }
+
+    /// Settle resizes and refresh the slow information that is not animated.
+    fn tick(&mut self, now: Instant) {
+        if let Some((width, height, due)) = self.resizing
+            && now >= due
+        {
+            self.resizing = None;
+            if self.size != (width, height) {
+                self.size = (width, height);
+                self.frame.resize(width, height);
+                self.renderer.resize(width, height);
+                self.queued = false;
+                let mode = ColorMode::detect(self.config.ascii);
+                if mode != self.color_mode {
+                    self.color_mode = mode;
+                    self.recolor();
+                }
+            }
+            self.cut = Cut::Done;
+            self.dirty = true;
+        }
+        let opted_in = self.saved.weather
+            && self.config.weather
+            && self.saved.weather_location == self.config.weather_location;
+        let playing = self.playing();
+        if self.info.update(now, &self.config, opted_in) && !playing {
+            self.dirty = true;
+        }
+        if self.notice.expire(now) && !playing {
+            self.dirty = true;
+        }
+    }
+
+    fn recolor(&mut self) {
+        self.colors = Colors::new(&self.look.scheme(), self.color_mode);
+        self.renderer.invalidate();
+    }
+
+    fn compose(&mut self, now: Instant) {
+        let scheduled = self.playing() && now >= self.next;
+        let coalesced = self.queued;
+        let period = self.pacing.period();
+        let missed = if scheduled {
+            (now.duration_since(self.next).as_nanos() / period.as_nanos()).min(u128::from(u32::MAX))
+                as u32
+        } else {
+            0
+        };
+        let logical = self.next + period * missed;
+        let elapsed = if scheduled {
+            let elapsed = logical.saturating_duration_since(self.last).as_secs_f32();
+            self.last = logical;
+            elapsed
+        } else {
+            0.0
+        };
+        let dt = elapsed.min(0.2);
+        if scheduled {
+            // Wrap before fractions of a second lose precision.
+            self.time = if self.time + elapsed >= 32_768.0 {
+                0.0
+            } else {
+                self.time + elapsed
+            };
+            if self.settings.is_none() {
+                let before = self.config.clone();
+                let locked = self.cli.variant_locked(self.config.scene);
+                if self
+                    .cycling
+                    .tick(&mut self.config, elapsed.min(0.5), locked)
+                {
+                    self.leave(before);
+                }
+            }
+        }
+
+        let shown = match &mut self.cut {
+            Cut::Done => 1.0,
+            Cut::Leaving(_, progress) => {
+                *progress += dt / LEAVE;
+                let left = 1.0 - *progress;
+                if left <= 0.0 {
+                    self.cut = Cut::Arriving(0.0);
+                    0.0
+                } else {
+                    left
+                }
+            }
+            Cut::Arriving(progress) => {
+                *progress += dt / ARRIVE;
+                let shown = *progress;
+                if shown >= 1.0 {
+                    self.cut = Cut::Done;
+                }
+                shown
+            }
+        };
+        let view = match &self.cut {
+            Cut::Leaving(previous, _) => previous,
+            _ => &self.config,
+        };
+        let look = Look::of(view);
+        if look != self.look {
+            self.look = look;
+            self.colors = Colors::new(&look.scheme(), self.color_mode);
+            self.renderer.invalidate();
+        }
+
+        let (audio, audio_status) = self.capture.sample(dt, self.config.sensitivity);
+        let pointer = self
+            .pointer
+            .filter(|_| now.saturating_duration_since(self.pointer_at) < POINTER_REST);
+        let context = SceneFrame {
+            dt,
+            time: self.time,
+            config: view,
+            audio,
+            mouse: pointer,
+            click: if scheduled { self.click.take() } else { None },
+        };
+        self.frame.clear();
+        self.scenes.draw(&mut self.frame, &context);
+        self.typography
+            .draw(&mut self.frame, view.scene, view, self.time, audio);
+        self.frame.dissolve(shown);
+
+        self.info.draw(&mut self.frame, &self.config, now);
+        let status = if self.paused { "PAUSED" } else { audio_status };
+        self.hud.draw(
+            &mut self.frame,
+            &self.config,
+            status,
+            self.paused,
+            now,
+            &self.renderer,
+        );
+        self.notice.draw(&mut self.frame, &self.config, self.paused);
+        if self.help {
+            draw_help(&mut self.frame, self.config.ascii);
+        }
+        if let Some(panel) = &mut self.settings {
+            panel.draw(&mut self.frame, &self.config, self.capture.backend_status());
+        }
+        if self.config.ascii {
+            self.frame.flatten();
+        }
+        self.queued = true;
+        if scheduled {
+            let work = now.elapsed();
+            if let Some(report) = &mut self.report {
+                report.generated(now, work, coalesced, missed, self.renderer.stats);
+                report.activity(audio.presence, pointer.is_some());
+            }
+            self.next = if self.pacing.observe(now, work, coalesced) {
+                now + self.pacing.period()
+            } else {
+                logical + period
+            };
+        }
+        self.dirty = false;
+    }
+
+    fn deadline(&self, now: Instant) -> Instant {
+        let mut deadline = if self.dirty {
+            now
+        } else if self.playing() {
+            self.next
+        } else {
+            now + Duration::from_secs(30)
+        };
+        if let Some(due) = self.info.deadline(&self.config) {
+            deadline = deadline.min(due);
+        }
+        if !self.notice.text.is_empty() {
+            deadline = deadline.min(self.notice.until);
+        }
+        if let Some((_, _, due)) = self.resizing {
+            deadline = due;
+        }
+        deadline
+    }
+
+    /// Start a scene change away from what `before` was showing.
+    fn leave(&mut self, before: Config) {
+        if self.paused || self.settings.is_some() {
+            self.cut = Cut::Done;
+        } else if !matches!(self.cut, Cut::Leaving(..)) {
+            self.cut = Cut::Leaving(Box::new(before), 0.0);
+        }
+    }
+
+    fn resume(&mut self) {
+        self.last = Instant::now();
+        self.next = self.last;
+        self.pacing.restart(self.last);
+    }
+
+    fn handle(&mut self, event: Event, now: Instant) -> Flow {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => return self.key(key),
+            Event::Paste(text) => {
+                if let Some(panel) = &mut self.settings {
+                    panel.paste(&mut self.config, &text);
+                    self.dirty = panel.editing();
+                } else if self.config.exit_on_input && !self.help {
+                    return Flow::Quit;
+                }
+            }
+            Event::Mouse(mouse) => return self.mouse(mouse, now),
+            Event::Resize(width, height)
+                if (width, height) != self.size || self.resizing.is_some() =>
+            {
+                self.resizing = Some((width, height, Instant::now() + RESIZE_SETTLE));
+                self.pointer = None;
+            }
+            _ => {}
+        }
+        Flow::Continue
+    }
+
+    fn mouse(&mut self, event: MouseEvent, now: Instant) -> Flow {
+        if self.config.exit_on_input
+            && self.settings.is_none()
+            && !self.help
+            && !matches!(event.kind, MouseEventKind::Up(_))
+        {
+            return Flow::Quit;
+        }
+        if self.config.mouse && self.resizing.is_none() {
+            let origin = viewport_origin(self.size.0, self.size.1);
+            let x = i32::from(event.column) - i32::from(origin.0);
+            let y = i32::from(event.row) - i32::from(origin.1);
+            let inside = (0..self.frame.w).contains(&x) && (0..self.frame.h).contains(&y);
+            self.pointer_at = now;
+            self.pointer = inside.then_some((x, y));
+            if matches!(event.kind, MouseEventKind::Down(_)) && self.settings.is_none() {
+                self.click = self.pointer;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Flow {
+        let code = match key.code {
+            KeyCode::Char(ch) => KeyCode::Char(ch.to_ascii_lowercase()),
+            other => other,
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let editing = self.settings.as_ref().is_some_and(Settings::editing);
+        let quick_exit = self.config.exit_on_input && self.settings.is_none() && !self.help;
+        if quick_exit
+            || code == KeyCode::Char('q') && !editing
+            || code == KeyCode::Char('c') && ctrl
+        {
+            return Flow::Quit;
+        }
+
+        let before = self.config.clone();
+        if self.settings.is_some() {
+            self.panel_key(key);
+        } else if self.help {
+            if !matches!(code, KeyCode::Esc | KeyCode::Char('?')) {
+                return Flow::Continue;
+            }
+            self.help = false;
+            self.resume();
+        } else if !self.command(key, code) {
+            return Flow::Continue;
+        }
+
+        if before.scene != self.config.scene {
+            self.cycling.enter();
+        }
+        if before.ascii != self.config.ascii {
+            self.color_mode = ColorMode::detect(self.config.ascii);
+            self.recolor();
+        }
+        if before.fps != self.config.fps {
+            let now = Instant::now();
+            self.pacing = Pacing::new(self.config.fps, now);
+            self.next = now;
+        }
+        if before.stage() != self.config.stage() {
+            self.leave(before);
+        }
+        self.capture.configure(&self.config, self.playing());
+        if !self.config.mouse {
+            self.pointer = None;
+        }
+        self.dirty = true;
+        Flow::Continue
+    }
+
+    fn panel_key(&mut self, key: KeyEvent) {
+        let Some(panel) = &mut self.settings else {
+            return;
+        };
+        match panel.key(&mut self.config, key) {
+            SettingsAction::Continue => {}
+            SettingsAction::RetryAudio => {
+                self.capture.retry(&self.config);
+                panel.message = Some("Audio setup / retry. Ctrl+S to keep this preference".into());
+            }
+            SettingsAction::Cancel => {
+                self.config = self.settings.take().expect("settings panel").cancel();
+                self.notice.set("Settings cancelled");
+            }
+            SettingsAction::Save => {
+                let merged = panel.merged(&self.config, &self.saved);
+                match self.store.save(&merged) {
+                    Ok(()) => {
+                        self.saved = merged;
+                        self.settings = None;
+                        self.notice.set("Settings saved");
+                    }
+                    Err(error) => {
+                        panel.message = Some(format!("Save failed: {error}"));
+                        panel.preview = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keys that act on the picture itself. False when the key means nothing.
+    fn command(&mut self, key: KeyEvent, code: KeyCode) -> bool {
+        let config = &mut self.config;
+        match code {
+            KeyCode::Left => config.scene = step(config.scene, -1),
+            KeyCode::Right => config.scene = step(config.scene, 1),
+            KeyCode::Up | KeyCode::Down => {
+                config.intensity = if code == KeyCode::Up {
+                    config.intensity.saturating_add(5).min(100)
+                } else {
+                    config.intensity.saturating_sub(5)
+                };
+                self.notice
+                    .print(format_args!("Intensity {}%", config.intensity));
+            }
+            KeyCode::Char('c') => {
+                config.theme = config.theme.cycle(1, config.extended_palettes);
+                self.notice
+                    .print(format_args!("{} palette", config.theme.name()));
+            }
+            KeyCode::Char('a') => {
+                config.audio = !config.audio;
+                self.notice.set(if config.audio {
+                    "System audio on"
+                } else {
+                    "System audio off"
+                });
+            }
+            KeyCode::Char('m') => {
+                self.notice.set(if self.capture.toggle_simulation() {
+                    "Simulated music on"
+                } else {
+                    "Simulated music off"
+                });
+            }
+            KeyCode::Char('v') => {
+                let back =
+                    key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::Char('V');
+                if let Some(name) = self.cycling.manual(config, if back { -1 } else { 1 }) {
+                    self.notice.set(name);
+                }
+            }
+            KeyCode::Char('r') => {
+                let skip = 1 + (self.rng.next() % (Mode::COUNT - 1)) as isize;
+                config.scene = step(config.scene, skip);
+            }
+            KeyCode::Char('t') => config.identity.visible = !config.identity.visible,
+            KeyCode::Char('h') => config.hud = !config.hud,
+            KeyCode::Char('f') => {
+                config.fps = step(config.fps, 1);
+                if config.fps == FrameRate::Adaptive {
+                    self.notice.set("Adaptive frame rate");
+                } else {
+                    self.notice.print(format_args!("{} FPS", config.fps.fps()));
+                }
+            }
+            KeyCode::Char('s') => {
+                let mut panel = Settings::new(config);
+                panel.message.clone_from(&self.store.warning);
+                self.settings = Some(panel);
+                self.cut = Cut::Done;
+            }
+            KeyCode::Char(' ') => {
+                self.paused = !self.paused;
+                self.resume();
+            }
+            KeyCode::Char('?') => self.help = true,
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// The optional line of status text in the corner.
+struct Hud {
+    text: String,
+    key: Option<(&'static str, u32, &'static str, bool, bool)>,
+    since: Instant,
+    completed: u64,
+    rate: u32,
+}
+
+impl Hud {
+    fn new(now: Instant) -> Self {
+        Self {
+            text: String::with_capacity(96),
+            key: None,
+            since: now,
+            completed: 0,
+            rate: 0,
+        }
+    }
+
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        config: &Config,
+        status: &'static str,
+        paused: bool,
+        now: Instant,
+        renderer: &Renderer,
+    ) {
+        let elapsed = now.saturating_duration_since(self.since);
+        if elapsed >= Duration::from_secs(1) {
+            let drawn = renderer.stats.completed - self.completed;
+            self.rate = (drawn as f64 / elapsed.as_secs_f64()).round() as u32;
+            self.since = now;
+            self.completed = renderer.stats.completed;
+        }
+        if !(config.hud || config.show_fps || paused) {
+            return;
+        }
+        let scene = config.scene.name();
+        let rate = if paused { 0 } else { self.rate };
+        let key = (scene, rate, status, config.hud, config.show_fps);
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.text.clear();
+            if config.hud || paused {
+                let _ = write!(self.text, "{scene}  /  {status}");
+            }
+            if config.show_fps {
+                if !self.text.is_empty() {
+                    self.text.push_str("  /  ");
+                }
+                let _ = write!(self.text, "{rate} draws/s");
+            }
+        }
+        frame.text(
+            1,
+            frame.h - 1,
+            &self.text,
+            frame.w - 2,
+            shade(4, 0.75),
+            config.ascii,
+        );
     }
 }
 
@@ -559,6 +716,13 @@ impl Notice {
             false
         }
     }
+
+    fn draw(&self, frame: &mut Frame, config: &Config, paused: bool) {
+        if !self.text.is_empty() {
+            let y = frame.h - 1 - i32::from(config.hud || config.show_fps || paused);
+            frame.text(1, y, &self.text, frame.w - 2, shade(0, 0.76), config.ascii);
+        }
+    }
 }
 
 struct Pacing {
@@ -572,7 +736,6 @@ struct Pacing {
     pressure: u8,
     spare: u8,
 }
-
 impl Pacing {
     fn new(mode: FrameRate, now: Instant) -> Self {
         let target = mode.fps();

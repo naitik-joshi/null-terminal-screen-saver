@@ -294,6 +294,9 @@ impl Default for Config {
     }
 }
 
+/// Which picture is on screen. Changing any part of it plays a scene change.
+pub type Stage = (Mode, SpectrumStyle, DimensionObject);
+
 pub const TEXT_LIMIT: usize = 72;
 
 pub fn safe_char(ch: char) -> bool {
@@ -308,6 +311,10 @@ pub fn sanitize(text: &str) -> String {
 }
 
 impl Config {
+    pub fn stage(&self) -> Stage {
+        (self.scene, self.spectrum, self.dimension)
+    }
+
     fn normalized(mut self) -> Self {
         self.identity.text = sanitize(&self.identity.text);
         self.identity.subtitle = sanitize(&self.identity.subtitle);

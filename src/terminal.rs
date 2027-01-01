@@ -16,14 +16,63 @@ use crossterm::{
 
 use crate::{
     config::safe_char,
-    theme::{Colors, INK, fade},
+    scene::hash,
+    theme::{Colors, INK, Ink, VOID, flow, light_of},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub glyph: char,
-    pub ink: u8,
-    paper: u8,
+    pub ink: Ink,
+    pub paper: Ink,
+}
+
+/// Block glyphs by the quarters they fill: top left, top right, bottom left,
+/// bottom right, from the lowest bit up.
+const QUARTERS: [char; 16] = [
+    ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
+];
+
+impl Cell {
+    pub fn solid(ink: Ink) -> Self {
+        if ink == INK {
+            BLANK
+        } else {
+            Self {
+                glyph: '█',
+                ink,
+                paper: INK,
+            }
+        }
+    }
+
+    /// Ink on top of whatever colour the cell already had.
+    fn base(self) -> Ink {
+        match self.glyph {
+            '█' | '▀' | '▛' | '▜' | '▙' | '▟' | '▆' | '▇' | '▊' | '▌' => {
+                if self.ink == VOID { INK } else { self.ink }
+            }
+            _ => self.paper,
+        }
+    }
+
+    /// Colours of the four quarters, when the glyph is made of quarters.
+    fn quarters(self) -> Option<[Ink; 4]> {
+        let mask = match self.glyph {
+            ' ' => 0,
+            '█' => 15,
+            '▀' => 3,
+            '▄' => 12,
+            glyph => QUARTERS.iter().position(|&known| known == glyph)?,
+        };
+        Some(std::array::from_fn(|quarter| {
+            if mask >> quarter & 1 == 1 {
+                self.ink
+            } else {
+                self.paper
+            }
+        }))
+    }
 }
 
 const BLANK: Cell = Cell {
@@ -75,9 +124,167 @@ impl Frame {
         self.cells.fill(BLANK);
     }
 
-    pub fn put(&mut self, x: i32, y: i32, glyph: char, ink: u8) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.cells[(y * self.w + x) as usize] = if glyph == ' ' || ink == INK {
+    fn at(&mut self, x: i32, y: i32) -> Option<&mut Cell> {
+        let inside = x >= 0 && y >= 0 && x < self.w && y < self.h;
+        inside.then(|| &mut self.cells[(y * self.w + x) as usize])
+    }
+
+    pub fn cell(&self, x: i32, y: i32) -> Option<Cell> {
+        let inside = x >= 0 && y >= 0 && x < self.w && y < self.h;
+        inside.then(|| self.cells[(y * self.w + x) as usize])
+    }
+
+    pub fn set(&mut self, x: i32, y: i32, cell: Cell) {
+        if let Some(slot) = self.at(x, y) {
+            *slot = cell;
+        }
+    }
+
+    pub fn put(&mut self, x: i32, y: i32, glyph: char, ink: Ink) {
+        self.set(
+            x,
+            y,
+            if glyph == ' ' || ink == INK {
+                BLANK
+            } else {
+                Cell {
+                    glyph,
+                    ink,
+                    paper: INK,
+                }
+            },
+        );
+    }
+
+    /// Draw a glyph while keeping the colour that is already behind it.
+    pub fn over(&mut self, x: i32, y: i32, glyph: char, ink: Ink) {
+        if ink != INK
+            && let Some(cell) = self.at(x, y)
+        {
+            *cell = Cell {
+                glyph,
+                ink,
+                paper: cell.base(),
+            };
+        }
+    }
+
+    pub fn halves(&mut self, x: i32, y: i32, upper: Ink, lower: Ink) {
+        self.set(x, y, half_cell(upper, lower));
+    }
+
+    /// Paint one vertical half-pixel, preserving the opposite half.
+    pub fn half(&mut self, x: i32, sub_y: i32, ink: Ink) {
+        if sub_y < 0 {
+            return;
+        }
+        if let Some(cell) = self.at(x, sub_y / 2) {
+            let (upper, lower) = cell
+                .quarters()
+                .map_or((cell.base(), cell.base()), |[a, _, b, _]| (a, b));
+            *cell = if sub_y % 2 == 0 {
+                half_cell(ink, lower)
+            } else {
+                half_cell(upper, ink)
+            };
+        }
+    }
+
+    /// Paint a quarter of a cell, on a grid twice as fine in both directions.
+    pub fn speck(&mut self, sub_x: i32, sub_y: i32, ink: Ink) {
+        if sub_x < 0 || sub_y < 0 {
+            return;
+        }
+        if let Some(cell) = self.at(sub_x / 2, sub_y / 2) {
+            let quarter = 1 << (sub_x % 2 + sub_y % 2 * 2);
+            // Two specks of one colour share a cell. Anything else gives way.
+            let mask = cell
+                .quarters()
+                .filter(|inks| cell.ink == ink && cell.glyph != '█' && inks.contains(&ink))
+                .map_or(quarter, |inks| {
+                    (0..4)
+                        .filter(|&i| inks[i] == ink)
+                        .fold(quarter, |mask, i| mask | 1 << i)
+                });
+            let paper = if mask == quarter {
+                cell.base()
+            } else {
+                cell.paper
+            };
+            *cell = if paper == ink {
+                Cell::solid(ink)
+            } else {
+                Cell {
+                    glyph: QUARTERS[mask],
+                    ink,
+                    paper,
+                }
+            };
+        }
+    }
+
+    /// Four brightness samples become the best single block glyph, coloured
+    /// along the scene's gradient. Twice the width of half blocks for the same
+    /// number of cells.
+    pub fn glow(&mut self, x: i32, y: i32, light: [f32; 4]) {
+        let (mut low, mut high) = (light[0], light[0]);
+        for value in &light[1..] {
+            low = low.min(*value);
+            high = high.max(*value);
+        }
+        if high < 0.012 {
+            return;
+        }
+        let cell = if high - low < 0.055 {
+            Cell::solid(flow(light.iter().sum::<f32>() * 0.25))
+        } else {
+            let middle = (low + high) * 0.5;
+            let (mut mask, mut lit, mut dark) = (0_usize, 0.0, 0.0);
+            for (quarter, value) in light.into_iter().enumerate() {
+                if value >= middle {
+                    mask |= 1 << quarter;
+                    lit += value;
+                } else {
+                    dark += value;
+                }
+            }
+            let count = mask.count_ones() as f32;
+            shape(mask, flow(lit / count), flow(dark / (4.0 - count)))
+        };
+        self.set(x, y, cell);
+    }
+
+    /// Copy a finished picture of the same size.
+    pub fn blit(&mut self, source: &[Cell]) {
+        self.cells.copy_from_slice(source);
+    }
+
+    /// Redraw block art with plain characters for terminals limited to ASCII.
+    pub fn flatten(&mut self) {
+        for cell in &mut self.cells {
+            if cell.glyph.is_ascii() && cell.paper == INK {
+                continue;
+            }
+            let ink = if cell.glyph == ' ' {
+                cell.paper
+            } else {
+                cell.ink
+            };
+            let covered = light_of(ink).max(light_of(cell.paper));
+            let glyph = match cell.glyph {
+                glyph if glyph.is_ascii_graphic() => glyph,
+                '│' | '┃' | '╵' => '|',
+                '─' | '━' => '-',
+                '·' | '•' => '.',
+                '╭' | '╮' | '╰' | '╯' | '✦' | '◆' | '◈' => '+',
+                _ => b" .,:;+=oxO#%@"[(covered * 12.0) as usize] as char,
+            };
+            let ink = if light_of(cell.paper) > light_of(ink) {
+                cell.paper
+            } else {
+                ink
+            };
+            *cell = if glyph == ' ' || ink == INK || ink == VOID {
                 BLANK
             } else {
                 Cell {
@@ -89,33 +296,7 @@ impl Frame {
         }
     }
 
-    pub fn halves(&mut self, x: i32, y: i32, upper: u8, lower: u8) {
-        let cell = half_cell(upper, lower);
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.cells[(y * self.w + x) as usize] = cell;
-        }
-    }
-
-    /// Paint one vertical half-pixel, preserving a previously painted opposite half.
-    pub fn half(&mut self, x: i32, sub_y: i32, ink: u8) {
-        if x < 0 || x >= self.w || sub_y < 0 || sub_y >= self.h * 2 {
-            return;
-        }
-        let cell = &mut self.cells[((sub_y / 2) * self.w + x) as usize];
-        let (upper, lower) = match cell.glyph {
-            '█' => (cell.ink, cell.ink),
-            '▀' => (cell.ink, cell.paper),
-            '▄' => (cell.paper, cell.ink),
-            _ => (INK, INK),
-        };
-        *cell = if sub_y % 2 == 0 {
-            half_cell(ink, lower)
-        } else {
-            half_cell(upper, ink)
-        };
-    }
-
-    pub fn text(&mut self, x: i32, y: i32, text: &str, width: i32, ink: u8, ascii: bool) {
+    pub fn text(&mut self, x: i32, y: i32, text: &str, width: i32, ink: Ink, ascii: bool) {
         let width = width.min(self.w - x).max(0) as usize;
         for (index, glyph) in text
             .chars()
@@ -144,25 +325,20 @@ impl Frame {
         self.cells.copy_from_slice(&source.cells);
     }
 
-    pub fn transition(&mut self, outgoing: &Self, progress: f32) {
-        if progress >= 1.0 {
+    /// Hide part of the picture behind a grain that opens from the middle.
+    /// Nothing is visible at 0 and everything is at 1.
+    pub fn dissolve(&mut self, shown: f32) {
+        if shown >= 1.0 {
             return;
         }
-        let center = (self.h - 1) as f32 / 2.0;
+        let (cx, cy) = (self.w as f32 * 0.5, self.h as f32 * 0.5);
         for (y, row) in self.cells.chunks_exact_mut(self.w as usize).enumerate() {
-            let distance = (y as f32 - center).abs() / (center + 1.0);
-            let reveal = progress * 1.45 - distance * 0.72;
-            for (cell, old) in row.iter_mut().zip(&outgoing.cells[y * self.w as usize..]) {
-                let opacity = if reveal < 0.0 {
-                    *cell = *old;
-                    1.0 - progress * 0.7
-                } else {
-                    (reveal / 0.22).min(1.0)
-                };
-                cell.ink = fade(cell.ink, opacity);
-                if cell.paper != INK {
-                    *cell = half_cell(cell.ink, fade(cell.paper, opacity));
-                } else if cell.ink == INK {
+            let dy = (y as f32 + 0.5 - cy) / cy;
+            for (x, cell) in row.iter_mut().enumerate() {
+                let dx = (x as f32 + 0.5 - cx) / cx;
+                // Grain in short horizontal flecks keeps colour runs together.
+                let grain = (hash((x / 3) as u32 ^ (y as u32) << 12) & 255) as f32 / 255.0;
+                if shown * 1.02 < (dx * dx + dy * dy).sqrt() * 0.48 + grain * 0.32 {
                     *cell = BLANK;
                 }
             }
@@ -170,29 +346,89 @@ impl Frame {
     }
 }
 
-fn half_cell(upper: u8, lower: u8) -> Cell {
-    match (upper, lower) {
-        (INK, INK) => BLANK,
-        (INK, lower) => Cell {
-            glyph: '▄',
-            ink: lower,
+/// A block glyph with the masked quarters in one ink and the rest in another.
+pub fn shape(mask: usize, ink: Ink, rest: Ink) -> Cell {
+    match mask {
+        0 => Cell::solid(rest),
+        15 => Cell::solid(ink),
+        _ if ink == rest => Cell::solid(ink),
+        _ if ink == INK => Cell {
+            glyph: QUARTERS[15 - mask],
+            ink: rest,
             paper: INK,
         },
-        (upper, INK) => Cell {
-            glyph: '▀',
-            ink: upper,
-            paper: INK,
+        _ => Cell {
+            glyph: QUARTERS[mask],
+            ink,
+            paper: rest,
         },
-        (upper, lower) if upper == lower => Cell {
-            glyph: '█',
-            ink: upper,
-            paper: INK,
-        },
-        (upper, lower) => Cell {
-            glyph: '▀',
-            ink: upper,
-            paper: lower,
-        },
+    }
+}
+
+fn half_cell(upper: Ink, lower: Ink) -> Cell {
+    shape(
+        if upper == INK { 12 } else { 3 },
+        if upper == INK { lower } else { upper },
+        if upper == INK { upper } else { lower },
+    )
+}
+
+/// Sleeps until there is something to do: input, a signal, room in a full
+/// terminal pipe, or the next deadline. Nothing here runs on a timer of its own.
+#[cfg(unix)]
+pub struct Waiter {
+    signals: std::os::unix::net::UnixStream,
+    pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(unix)]
+impl Waiter {
+    pub fn new() -> io::Result<Self> {
+        let quit = std::sync::Arc::default();
+        let (signals, notify) = std::os::unix::net::UnixStream::pair()?;
+        signals.set_nonblocking(true)?;
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            signal_hook::flag::register(signal, std::sync::Arc::clone(&quit))?;
+        }
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGWINCH] {
+            signal_hook::low_level::pipe::register(signal, notify.try_clone()?)?;
+        }
+        Ok(Self { signals, quit })
+    }
+
+    /// True when there is input or a signal for the event reader.
+    pub fn wait(&self, limit: Duration, blocked: Option<libc::c_int>) -> bool {
+        use std::{io::Read as _, os::fd::AsRawFd};
+        let signals = self.signals.as_raw_fd();
+        // select takes microseconds. poll would round a frame to whole milliseconds.
+        let readable = unsafe {
+            let mut reading: libc::fd_set = std::mem::zeroed();
+            let mut writing: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(libc::STDIN_FILENO, &mut reading);
+            libc::FD_SET(signals, &mut reading);
+            if let Some(fd) = blocked {
+                libc::FD_SET(fd, &mut writing);
+            }
+            let mut timeout = libc::timeval {
+                tv_sec: limit.as_secs().min(3600) as _,
+                tv_usec: limit.subsec_micros() as _,
+            };
+            let ready = libc::select(
+                signals.max(blocked.unwrap_or(0)) + 1,
+                &mut reading,
+                &mut writing,
+                std::ptr::null_mut(),
+                &mut timeout,
+            );
+            // An interrupted wait was a signal.
+            ready < 0
+                || ready > 0
+                    && (libc::FD_ISSET(libc::STDIN_FILENO, &reading)
+                        || libc::FD_ISSET(signals, &reading))
+        };
+        let mut drain = [0; 64];
+        while (&self.signals).read(&mut drain).is_ok_and(|n| n > 0) {}
+        readable
     }
 }
 
@@ -298,6 +534,11 @@ impl Terminal {
 
     pub fn mouse(&mut self, wanted: bool) {
         self.wanted_mouse = wanted;
+    }
+
+    #[cfg(unix)]
+    pub fn fd(&self) -> libc::c_int {
+        self.output.fd()
     }
 
     fn encode_mouse(&mut self, bytes: &mut Vec<u8>) {
@@ -543,9 +784,6 @@ pub fn sync_supported() -> bool {
 
 pub(crate) const MAX_COLUMNS: usize = 400;
 const MAX_ROWS: u16 = 144;
-const OUTPUT_CHUNK: usize = 32 * 1024;
-const OUTPUT_BURST: f64 = 48.0 * 1024.0;
-const RETRY: Duration = Duration::from_millis(8);
 
 pub fn viewport_origin(w: u16, h: u16) -> (u16, u16) {
     (
@@ -558,7 +796,6 @@ pub fn viewport_origin(w: u16, h: u16) -> (u16, u16) {
 pub struct Transport {
     pub bytes: u64,
     pub completed: u64,
-    pub slices: u64,
     pub stalls: u64,
     pub writes: u64,
     pub last_complete: Option<Instant>,
@@ -569,15 +806,13 @@ pub struct Renderer {
     bytes: Vec<u8>,
     invalid: bool,
     sync: bool,
-    last_color: (u8, u8),
+    last_color: (Ink, Ink),
+    target: Vec<Cell>,
+    turn: u32,
+    /// More frames are on the way, so mild changes may wait their turn.
+    pub patient: bool,
     offset: usize,
     origin: (u16, u16),
-    ceiling: u64,
-    rate: u64,
-    credit: f64,
-    credit_at: Instant,
-    write_due: Instant,
-    blocked: u8,
     painting: bool,
     pub stats: Transport,
 }
@@ -590,14 +825,11 @@ impl Renderer {
             invalid: true,
             sync: sync_supported(),
             last_color: (INK, INK),
+            target: Vec::with_capacity(MAX_COLUMNS),
+            turn: 0,
+            patient: false,
             offset: 0,
             origin: viewport_origin(w, h),
-            ceiling: output_budget(w, h),
-            rate: output_budget(w, h) / 2,
-            credit: OUTPUT_BURST,
-            credit_at: Instant::now(),
-            write_due: Instant::now(),
-            blocked: 0,
             painting: false,
             stats: Transport::default(),
         }
@@ -606,8 +838,6 @@ impl Renderer {
     pub fn resize(&mut self, w: u16, h: u16) {
         self.previous.resize(w, h);
         self.origin = viewport_origin(w, h);
-        self.ceiling = output_budget(w, h);
-        self.rate = self.rate.min(self.ceiling);
         self.invalid = true;
     }
 
@@ -615,71 +845,38 @@ impl Renderer {
         self.invalid = true;
     }
 
-    pub fn ready(&mut self, terminal: &Terminal, now: Instant) -> io::Result<bool> {
-        self.pump(terminal, now)?;
-        Ok(self.offset == self.bytes.len())
+    /// Push out whatever is still in flight. True once the terminal has it all.
+    pub fn ready(&mut self, terminal: &Terminal) -> io::Result<bool> {
+        while self.offset < self.bytes.len() {
+            self.stats.writes += 1;
+            #[cfg(unix)]
+            let end = self.bytes.len();
+            #[cfg(windows)]
+            let end = {
+                // Consoles accept text, so never split a character.
+                let mut end = (self.offset + 32 * 1024).min(self.bytes.len());
+                while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
+                    end -= 1;
+                }
+                end
+            };
+            let written = terminal.output.write(&self.bytes[self.offset..end])?;
+            self.offset += written;
+            self.stats.bytes += written as u64;
+            if written == 0 {
+                self.stats.stalls += 1;
+                return Ok(false);
+            }
+            if self.painting && self.offset == self.bytes.len() {
+                self.stats.completed += 1;
+                self.stats.last_complete = Some(Instant::now());
+            }
+        }
+        Ok(true)
     }
 
-    pub fn deadline(&self, draw: Instant) -> Instant {
-        if self.offset < self.bytes.len() {
-            draw.min(self.write_due)
-        } else {
-            draw
-        }
-    }
-
-    fn pump(&mut self, terminal: &Terminal, now: Instant) -> io::Result<()> {
-        let remaining = self.bytes.len() - self.offset;
-        if remaining == 0 || now < self.write_due {
-            return Ok(());
-        }
-        let refill = now.saturating_duration_since(self.credit_at).as_secs_f64();
-        self.credit = (self.credit + refill * self.rate as f64).min(OUTPUT_BURST);
-        self.credit_at = now;
-        let count = (self.credit as usize).min(remaining).min(OUTPUT_CHUNK);
-        let useful = remaining.min(768);
-        if count < useful {
-            self.write_due = now
-                + Duration::from_secs_f64((useful as f64 - self.credit) / self.rate as f64)
-                    .max(Duration::from_millis(2));
-            return Ok(());
-        }
-        let end = self.offset + count;
-        #[cfg(windows)]
-        let end = {
-            let mut end = end;
-            while end < self.bytes.len() && self.bytes[end] & 0xc0 == 0x80 {
-                end -= 1;
-            }
-            end
-        };
-        self.stats.writes += 1;
-        let written = terminal.output.write(&self.bytes[self.offset..end])?;
-        self.offset += written;
-        self.credit -= written as f64;
-        self.stats.bytes += written as u64;
-        if self.painting && self.offset == self.bytes.len() {
-            self.stats.completed += 1;
-            self.stats.last_complete = Some(Instant::now());
-        }
-        if written == 0 {
-            self.stats.stalls += 1;
-            self.blocked = self.blocked.saturating_add(1);
-            if self.blocked >= 5 {
-                self.rate = (self.rate * 3 / 4).max(self.ceiling / 4);
-            }
-            self.write_due = now
-                + if self.blocked < 5 {
-                    Duration::from_millis(1)
-                } else {
-                    RETRY
-                };
-        } else {
-            self.blocked = 0;
-            self.rate = (self.rate + written as u64 / 2).min(self.ceiling);
-            self.write_due = now + Duration::from_micros(350);
-        }
-        Ok(())
+    pub fn in_flight(&self) -> bool {
+        self.offset < self.bytes.len()
     }
 
     pub fn draw(
@@ -687,7 +884,6 @@ impl Renderer {
         terminal: &mut Terminal,
         frame: &Frame,
         colors: &Colors,
-        now: Instant,
     ) -> io::Result<usize> {
         debug_assert_eq!(self.offset, self.bytes.len());
         self.bytes.clear();
@@ -697,9 +893,40 @@ impl Renderer {
         let bytes = self.bytes.len() - controls;
         self.painting = bytes > 0;
         self.offset = 0;
-        self.write_due = now;
-        self.pump(terminal, now)?;
+        self.ready(terminal)?;
         Ok(bytes)
+    }
+
+    /// What one frame asks of a terminal: bytes, repainted rows, and the colour
+    /// runs inside those rows with and without visible glyphs.
+    #[cfg(test)]
+    pub fn probe(&mut self, frame: &Frame, colors: &Colors) -> [usize; 4] {
+        let before = self.previous.cells.clone();
+        self.sync = false;
+        self.bytes.clear();
+        self.encode(frame, colors);
+        self.offset = self.bytes.len();
+        let w = frame.w as usize;
+        let (mut rows, mut flat, mut drawn) = (0, 0, 0);
+        for (row, old) in self.previous.cells.chunks(w).zip(before.chunks(w)) {
+            if row == old {
+                continue;
+            }
+            rows += 1;
+            let style = |cell: &Cell| match cell.glyph {
+                ' ' => (INK, cell.paper),
+                '█' => (INK, cell.ink),
+                _ => (cell.ink, cell.paper),
+            };
+            for run in row.chunk_by(|a, b| style(a) == style(b)) {
+                match style(&run[0]) {
+                    (INK, INK) => {}
+                    (INK, _) => flat += 1,
+                    _ => drawn += 1,
+                }
+            }
+        }
+        [self.bytes.len(), rows, flat, drawn]
     }
 
     fn encode(&mut self, frame: &Frame, colors: &Colors) {
@@ -718,17 +945,37 @@ impl Renderer {
         let mut dirty = [false; MAX_COLUMNS];
         let w = frame.w as usize;
         let h = frame.h as usize;
+        let mut target = std::mem::take(&mut self.target);
+        self.turn = self.turn.wrapping_add(1);
         for y in 0..h {
             let range = y * w..(y + 1) * w;
-            let next = &frame.cells[range.clone()];
-            let prev = &self.previous.cells[range.clone()];
-            if next == prev {
+            let wanted = &frame.cells[range.clone()];
+            let prev = &mut self.previous.cells[range];
+            // `previous` holds what is really on screen, so small differences
+            // that were left alone can never add up.
+            if wanted == prev {
                 continue;
             }
+            // Mild changes take turns, a third of the rows in each frame.
+            // Anything with contrast, such as a moving edge, goes out at once.
+            let their_turn = !self.patient || (self.turn + y as u32).is_multiple_of(3);
+            let due = wanted.iter().zip(&*prev).any(|(&cell, &old)| {
+                cell != old
+                    && if their_turn {
+                        !similar(cell, old, |a, b| colors.alike(a, b))
+                    } else {
+                        !similar(cell, old, |a, b| colors.faint(a, b))
+                    }
+            });
+            if !due {
+                continue;
+            }
+            settle(wanted, prev, colors, &mut target);
+            let next = target.as_slice();
             let mut first = w;
             let mut end = 0;
-            for (x, (cell, old)) in next.iter().zip(prev).enumerate() {
-                dirty[x] = cell != old && visible_cell(*cell, colors) != visible_cell(*old, colors);
+            for (x, (cell, old)) in next.iter().zip(&*prev).enumerate() {
+                dirty[x] = cell != old;
                 if dirty[x] {
                     first = first.min(x);
                     end = x + 1;
@@ -793,8 +1040,9 @@ impl Renderer {
                     x = next_change;
                 }
             }
+            prev.copy_from_slice(next);
         }
-        self.previous.copy_from(frame);
+        self.target = target;
         if self.sync {
             if self.bytes.len() == start {
                 self.bytes.truncate(control_len);
@@ -819,7 +1067,7 @@ fn move_cost(gap: usize) -> usize {
     3 + digits(gap)
 }
 
-fn bridge(cells: &[Cell], mut state: (u8, u8), colors: &Colors) -> bool {
+fn bridge(cells: &[Cell], mut state: (Ink, Ink), colors: &Colors) -> bool {
     let limit = move_cost(cells.len());
     let mut cost = 0;
     for &cell in cells {
@@ -833,15 +1081,13 @@ fn bridge(cells: &[Cell], mut state: (u8, u8), colors: &Colors) -> bool {
     true
 }
 
-fn color_cost(colors: &Colors, state: (u8, u8), next: (u8, u8)) -> usize {
-    let foreground = next.0 != state.0;
-    let background = next.1 != state.1;
-    let fg = if foreground {
+fn color_cost(colors: &Colors, state: (Ink, Ink), next: (Ink, Ink)) -> usize {
+    let fg = if next.0 != state.0 {
         colors.foreground(next.0).len()
     } else {
         0
     };
-    let bg = if background {
+    let bg = if next.1 != state.1 {
         colors.paper(next.1).len()
     } else {
         0
@@ -849,13 +1095,13 @@ fn color_cost(colors: &Colors, state: (u8, u8), next: (u8, u8)) -> usize {
     fg + bg - usize::from(fg > 0 && bg > 0) * 2
 }
 
-// Indexed palettes can collapse two distinct half-cell tones to one swatch.
-// Compare the resulting pixels before spending a cursor move or a glyph.
+/// Resolve a cell to the slots that own its colours. Limited palettes can turn
+/// both halves into one colour.
 fn visible_cell(cell: Cell, colors: &Colors) -> Cell {
     let ink = colors.key(cell.ink);
     let paper = colors.key(cell.paper);
-    if cell.glyph == '▀' && ink != INK && ink == paper {
-        half_cell(ink, ink)
+    if ink != INK && ink == paper && cell.quarters().is_some() {
+        Cell::solid(ink)
     } else {
         Cell {
             glyph: cell.glyph,
@@ -865,33 +1111,76 @@ fn visible_cell(cell: Cell, colors: &Colors) -> Cell {
     }
 }
 
-fn rendition(cell: Cell, state: (u8, u8), colors: &Colors) -> (char, (u8, u8)) {
-    let cell = visible_cell(cell, colors);
+/// Compare what two cells look like, whichever glyphs they are built from.
+fn similar(cell: Cell, old: Cell, same: impl Fn(Ink, Ink) -> bool) -> bool {
+    if cell.glyph == old.glyph {
+        return same(cell.paper, old.paper) && (cell.glyph == ' ' || same(cell.ink, old.ink));
+    }
+    match (cell.quarters(), old.quarters()) {
+        (Some(a), Some(b)) => a.into_iter().zip(b).all(|(a, b)| same(a, b)),
+        _ => false,
+    }
+}
+
+/// Choose what a changed row should show. Terminals repaint whole rows and pay
+/// for every change of colour along them, so a cell takes the colour of its
+/// left neighbour, or keeps the one it has, whenever nobody would see it.
+fn settle(wanted: &[Cell], shown: &[Cell], colors: &Colors, target: &mut Vec<Cell>) {
+    target.clear();
+    let mut left = BLANK;
+    for (&cell, &old) in wanted.iter().zip(shown) {
+        let borrow = |ink: Ink, held: Ink| {
+            if ink == INK {
+                return INK;
+            }
+            [left.ink, left.paper]
+                .into_iter()
+                .find(|&near| near != INK && near != VOID && colors.alike(ink, near))
+                .unwrap_or(if held != INK && colors.alike(ink, held) {
+                    held
+                } else {
+                    ink
+                })
+        };
+        let same_shape = cell.glyph == old.glyph;
+        let cell = visible_cell(
+            Cell {
+                glyph: cell.glyph,
+                ink: borrow(cell.ink, if same_shape { old.ink } else { INK }),
+                paper: borrow(cell.paper, if same_shape { old.paper } else { INK }),
+            },
+            colors,
+        );
+        if cell != BLANK {
+            left = cell;
+        }
+        target.push(cell);
+    }
+}
+
+fn rendition(cell: Cell, state: (Ink, Ink), colors: &Colors) -> (char, (Ink, Ink)) {
     let foreground = if cell.ink == INK { state.0 } else { cell.ink };
     let normal = (foreground, cell.paper);
     match cell.glyph {
-        '▀' if normal.0 != INK && normal.1 != INK => {
-            let swapped = (normal.1, normal.0);
-            if color_cost(colors, state, swapped) < color_cost(colors, state, normal) {
-                return ('▄', swapped);
-            }
+        // A solid cell is cheapest to send and to draw as a coloured space.
+        '█' if normal.0 != INK && !colors.paper(normal.0).is_empty() => {
+            return (' ', (state.0, normal.0));
         }
-        '█' if normal.0 != INK => {
-            // A full block covers its paper completely. Keep the active paper
-            // until the next glyph that actually exposes it.
-            let block = (normal.0, state.1);
-            let solid = (state.0, normal.0);
-            if color_cost(colors, state, solid) + 1 < color_cost(colors, state, block) + 3 {
-                return (' ', solid);
+        glyph if normal.0 != INK && normal.1 != INK => {
+            // Either colour can be the foreground of a shape made of quarters.
+            let swapped = (normal.1, normal.0);
+            if color_cost(colors, state, swapped) < color_cost(colors, state, normal)
+                && let Some(mask) = QUARTERS.iter().position(|&known| known == glyph)
+            {
+                return (QUARTERS[15 - mask], swapped);
             }
-            return ('█', block);
         }
         _ => {}
     }
     (cell.glyph, normal)
 }
 
-fn push_cell(bytes: &mut Vec<u8>, state: &mut (u8, u8), cell: Cell, colors: &Colors) {
+fn push_cell(bytes: &mut Vec<u8>, state: &mut (Ink, Ink), cell: Cell, colors: &Colors) {
     let (glyph, (ink, paper)) = rendition(cell, *state, colors);
     let fg = if ink != state.0 {
         colors.foreground(ink)
@@ -916,16 +1205,17 @@ fn push_cell(bytes: &mut Vec<u8>, state: &mut (u8, u8), cell: Cell, colors: &Col
     bytes.extend_from_slice(glyph.encode_utf8(&mut encoded).as_bytes());
 }
 
-fn output_budget(w: u16, h: u16) -> u64 {
-    let cells = u64::from(w) * u64::from(h);
-    // Reserve bandwidth by viewport area, and reduce it on sustained short writes.
-    (cells * 130).clamp(256 * 1024, 2 * 1024 * 1024)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::shade;
+    use crate::{
+        config::{Mode, Palette},
+        theme::{ColorMode, scheme, shade},
+    };
+
+    fn palette(theme: Palette, mode: ColorMode) -> Colors {
+        Colors::new(&scheme(theme, Mode::Rain, None), mode)
+    }
 
     #[test]
     fn resized_renderer_preserves_a_partially_written_transaction() {
@@ -943,17 +1233,13 @@ mod tests {
 
     #[test]
     fn spans_choose_relative_cursor_motion_for_longer_gaps() {
-        use crate::{config::Palette, theme::ColorMode};
         let mut frame = Frame::new(35, 15);
         let ink = shade(0, 0.73);
         frame.put(1, 11, 'a', ink);
         frame.put(18, 11, 'b', ink);
         let mut renderer = Renderer::new(35, 15);
         renderer.sync = false;
-        renderer.encode(
-            &frame,
-            &Colors::new(Palette::Amber, ColorMode::Basic, None, None),
-        );
+        renderer.encode(&frame, &palette(Palette::Amber, ColorMode::Basic));
         assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
     }
 
@@ -962,8 +1248,8 @@ mod tests {
         let mut frame = Frame::new(1, 1);
         for (a, b) in [(0, 1), (1, 0)] {
             frame.clear();
-            frame.half(0, a, 5 + a as u8);
-            frame.half(0, b, 5 + b as u8);
+            frame.half(0, a, 5 + a as Ink);
+            frame.half(0, b, 5 + b as Ink);
             assert_eq!(frame.cells[0], half_cell(5, 6));
             frame.half(0, 1, 5);
             assert_eq!(frame.cells[0], half_cell(5, 5));
@@ -987,8 +1273,7 @@ mod tests {
 
     #[test]
     fn renderer_writes_changes_and_erases_removed_cells() {
-        use crate::{config::Palette, theme::ColorMode};
-        let colors = Colors::new(Palette::Acid, ColorMode::Basic, None, None);
+        let colors = palette(Palette::Acid, ColorMode::Basic);
         let mut renderer = Renderer::new(20, 5);
         renderer.sync = false;
         let mut frame = Frame::new(20, 5);
@@ -1006,8 +1291,7 @@ mod tests {
 
     #[test]
     fn dense_updates_encode_a_coherent_snapshot() {
-        use crate::{config::Palette, theme::ColorMode};
-        let colors = Colors::new(Palette::Acid, ColorMode::TrueColor, None, None);
+        let colors = palette(Palette::Acid, ColorMode::TrueColor);
         let mut renderer = Renderer::new(211, 49);
         renderer.sync = false;
         let mut frame = Frame::new(211, 49);
@@ -1026,8 +1310,7 @@ mod tests {
 
     #[test]
     fn half_blocks_restore_the_canvas_background_before_writing_text() {
-        use crate::{config::Palette, theme::ColorMode};
-        let colors = Colors::new(Palette::Mocha, ColorMode::TrueColor, None, None);
+        let colors = palette(Palette::Mocha, ColorMode::TrueColor);
         let upper = shade(1, 1.0);
         let lower = shade(2, 1.0);
         let mut renderer = Renderer::new(8, 2);
@@ -1042,11 +1325,98 @@ mod tests {
     }
 
     #[test]
-    fn completed_transition_keeps_the_new_frame() {
-        let mut frame = Frame::new(4, 3);
-        let old = Frame::new(4, 3);
-        frame.put(0, 0, 'X', shade(0, 1.0));
-        frame.transition(&old, 1.0);
-        assert_eq!(frame.cells[0].glyph, 'X');
+    fn dissolve_runs_from_nothing_to_the_whole_picture() {
+        let mut frame = Frame::new(40, 12);
+        let fill = |frame: &mut Frame| {
+            for cell in &mut frame.cells {
+                *cell = Cell::solid(shade(0, 1.0));
+            }
+        };
+        fill(&mut frame);
+        frame.dissolve(0.0);
+        assert_eq!(frame.occupied(), 0);
+        fill(&mut frame);
+        frame.dissolve(0.5);
+        let half = frame.occupied();
+        assert!(half > 60 && half < 440, "{half}");
+        fill(&mut frame);
+        frame.dissolve(1.0);
+        assert_eq!(frame.occupied(), 480);
+    }
+
+    #[test]
+    fn quarter_specks_share_cells_and_keep_the_picture_behind_them() {
+        let (sky, star) = (shade(3, 0.5), shade(4, 1.0));
+        let mut frame = Frame::new(1, 1);
+        frame.set(0, 0, Cell::solid(sky));
+        frame.speck(0, 0, star);
+        assert_eq!(
+            frame.cells[0],
+            Cell {
+                glyph: '▘',
+                ink: star,
+                paper: sky
+            }
+        );
+        frame.speck(1, 1, star);
+        assert_eq!(
+            frame.cells[0],
+            Cell {
+                glyph: '▚',
+                ink: star,
+                paper: sky
+            }
+        );
+        frame.over(0, 0, 'x', star);
+        assert_eq!(
+            frame.cells[0],
+            Cell {
+                glyph: 'x',
+                ink: star,
+                paper: sky
+            }
+        );
+    }
+
+    #[test]
+    fn faint_changes_wait_their_turn_but_always_arrive() {
+        let colors = palette(Palette::MochaDark, ColorMode::TrueColor);
+        let mut renderer = Renderer::new(12, 1);
+        renderer.sync = false;
+        let mut frame = Frame::new(12, 1);
+        frame.set(4, 0, Cell::solid(shade(0, 0.30)));
+        renderer.encode(&frame, &colors);
+        renderer.patient = true;
+        frame.set(4, 0, Cell::solid(shade(0, 0.48)));
+        let sent = (0..3)
+            .filter(|_| {
+                renderer.bytes.clear();
+                renderer.encode(&frame, &colors);
+                !renderer.bytes.is_empty()
+            })
+            .count();
+        assert_eq!(sent, 1);
+        frame.set(4, 0, Cell::solid(shade(4, 1.0)));
+        renderer.bytes.clear();
+        renderer.encode(&frame, &colors);
+        assert!(!renderer.bytes.is_empty());
+    }
+
+    #[test]
+    fn neighbours_that_look_alike_share_one_colour_run() {
+        let colors = palette(Palette::MochaDark, ColorMode::TrueColor);
+        let mut renderer = Renderer::new(24, 1);
+        renderer.sync = false;
+        let mut frame = Frame::new(24, 1);
+        for x in 0..24 {
+            frame.set(x, 0, Cell::solid(shade(1, 0.10 + 0.04 * (x % 2) as f32)));
+        }
+        renderer.encode(&frame, &colors);
+        let text = String::from_utf8_lossy(&renderer.bytes).into_owned();
+        assert_eq!(
+            text.matches("[48;2").count(),
+            2,
+            "one background, one run: {text:?}"
+        );
     }
 }

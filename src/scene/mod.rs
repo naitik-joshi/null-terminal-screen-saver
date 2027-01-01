@@ -7,8 +7,9 @@ mod singularity;
 mod spectrum;
 
 use crate::{
-    config::{Config, Mode},
+    config::{Config, Mode, Palette},
     terminal::Frame,
+    theme::{Scheme, scheme, spectrum_accents},
 };
 use cosmic::Cosmos;
 use dimension::Dimension;
@@ -49,6 +50,32 @@ pub struct SceneFrame<'a> {
     pub config: &'a Config,
     pub audio: Signal,
     pub mouse: Option<(i32, i32)>,
+    /// Set for the single frame after a button press.
+    pub click: Option<(i32, i32)>,
+}
+
+/// Everything that decides which colours are on screen.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Look {
+    scene: Mode,
+    palette: Palette,
+    accents: Option<Palette>,
+}
+
+impl Look {
+    pub fn of(config: &Config) -> Self {
+        Self {
+            scene: config.scene,
+            palette: config.theme,
+            accents: (config.scene == Mode::Spectrum)
+                .then(|| spectrum_accents(config.spectrum_color, config.spectrum_palette))
+                .flatten(),
+        }
+    }
+
+    pub fn scheme(&self) -> Scheme {
+        scheme(self.palette, self.scene, self.accents)
+    }
 }
 
 pub struct Scenes {
@@ -127,6 +154,7 @@ mod tests {
                                 config: &config,
                                 audio,
                                 mouse: None,
+                                click: None,
                             },
                         );
                         typography.draw(&mut frame, mode, &config, time, audio);
@@ -178,6 +206,7 @@ mod tests {
                             config: &config,
                             audio,
                             mouse: Some((1, 1)),
+                            click: None,
                         },
                     );
                     typography.draw(&mut frame, config.scene, &config, i as f32 * 3.0, audio);

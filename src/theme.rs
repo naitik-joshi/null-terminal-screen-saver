@@ -6,11 +6,28 @@ use crate::config::{Mode, Palette, SpectrumColor, SpectrumPalette};
 
 mod catppuccin;
 
-const RAMP: usize = 12;
-const LANES: usize = 10;
+/// A colour slot. Slots resolve to real colours through the active [`Colors`].
+pub type Ink = u16;
+
+/// Steps from the backdrop to a full tone.
+pub const RAMP: usize = 24;
+/// Five tones shared by text, overlays and the original scenes.
 const BASE_LANES: usize = 5;
+/// Sixteen more that belong to whichever scene is on screen.
+pub const SCENE_LANES: usize = 16;
+const LANES: usize = BASE_LANES + SCENE_LANES;
 const LEVELS: usize = RAMP * LANES;
-pub const INK: u8 = 0;
+const FIRST_SCENE: usize = 1 + BASE_LANES * RAMP;
+const SCENE_LEVELS: usize = SCENE_LANES * RAMP;
+/// Distinct shades [`flow`] uses. Neighbouring cells share a shade, which keeps
+/// runs long and the byte stream short.
+const FLOW_STEPS: f32 = 96.0;
+
+/// Nothing painted: the terminal background shows through.
+pub const INK: Ink = 0;
+/// The background colour, usable as a foreground to carve shapes out of a tone.
+pub const VOID: Ink = LEVELS as Ink + 1;
+const SLOTS: usize = LEVELS + 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorMode {
@@ -41,32 +58,140 @@ impl ColorMode {
     }
 }
 
-type Rgb = (u8, u8, u8);
-const DARK: Rgb = (7, 10, 14);
+pub type Rgb = (u8, u8, u8);
+pub const DARK: Rgb = (7, 10, 14);
 
-pub struct Colors {
-    keys: [u8; LEVELS + 1],
-    foreground: [Vec<u8>; LEVELS + 1],
-    papers: [Vec<u8>; LEVELS + 1],
-    pub background: Vec<u8>,
+/// A base tone at a brightness from 0 to 1.
+pub fn shade(lane: usize, light: f32) -> Ink {
+    step_of(lane.min(BASE_LANES - 1), light)
 }
 
-pub fn shade(lane: usize, light: f32) -> u8 {
-    (1 + lane.min(LANES - 1) * RAMP + (light.clamp(0.0, 1.0) * (RAMP - 1) as f32).round() as usize)
-        as u8
+/// One of the scene's own sixteen tones at a brightness from 0 to 1.
+pub fn tone(lane: usize, light: f32) -> Ink {
+    step_of(BASE_LANES + lane.min(SCENE_LANES - 1), light)
 }
 
-pub fn fade(color: u8, opacity: f32) -> u8 {
-    if color == INK {
-        return color;
-    }
-    let index = color as usize - 1;
-    let value = ((index % RAMP + 1) as f32 * opacity) as usize;
-    if value == 0 {
+fn step_of(lane: usize, light: f32) -> Ink {
+    (1 + lane * RAMP + (light.clamp(0.0, 1.0) * (RAMP - 1) as f32).round() as usize) as Ink
+}
+
+/// A position along the scene's continuous gradient. Zero is the backdrop.
+pub fn flow(position: f32) -> Ink {
+    let step = (position.clamp(0.0, 1.0) * FLOW_STEPS).round();
+    if step < 1.0 {
         INK
     } else {
-        (index / RAMP * RAMP + value) as u8
+        FIRST_SCENE as Ink + (step * (SCENE_LEVELS - 1) as f32 / FLOW_STEPS) as Ink
     }
+}
+
+/// Rough brightness of a slot, for ASCII art and glyph weight.
+pub fn light_of(ink: Ink) -> f32 {
+    if ink == INK || ink == VOID {
+        0.0
+    } else {
+        (usize::from(ink - 1) % RAMP + 1) as f32 / RAMP as f32
+    }
+}
+
+/// What a scene paints with, before the terminal's colour depth is applied.
+#[derive(Clone)]
+pub struct Scheme {
+    pub backdrop: Rgb,
+    pub base: [Rgb; BASE_LANES],
+    basic: [Color; BASE_LANES],
+    scene: Box<[Rgb; SCENE_LEVELS]>,
+    light: bool,
+}
+
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    (channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
+}
+
+impl Scheme {
+    /// Sixteen independent ramps, each running from a shadow to a light.
+    pub fn ramps(backdrop: Rgb, base: [Rgb; BASE_LANES], ramps: [(Rgb, Rgb); SCENE_LANES]) -> Self {
+        Self {
+            backdrop,
+            base,
+            basic: base.map(basic_color),
+            scene: Box::new(std::array::from_fn(|i| {
+                let (low, high) = ramps[i / RAMP];
+                mix(low, high, (i % RAMP) as f32 / (RAMP - 1) as f32)
+            })),
+            light: false,
+        }
+    }
+
+    /// The true colour of every slot, in slot order.
+    pub fn slots(&self) -> Vec<Rgb> {
+        let base = self
+            .base
+            .iter()
+            .flat_map(|&tone| (0..RAMP).map(move |level| mix(self.backdrop, tone, lift(level))));
+        std::iter::once(self.backdrop)
+            .chain(base)
+            .chain(self.scene.iter().copied())
+            .chain([self.backdrop])
+            .collect()
+    }
+
+    /// Replace the scene tones with one smooth gradient through these stops.
+    fn gradient(mut self, stops: &[(f32, Rgb)]) -> Self {
+        self.scene = Box::new(std::array::from_fn(|i| {
+            sample(stops, i as f32 / (SCENE_LEVELS - 1) as f32)
+        }));
+        self
+    }
+
+    /// Replace the scene tones with hues that blend from one stop to the next.
+    fn hues(mut self, stops: &[Rgb]) -> Self {
+        let stops: Vec<_> = stops
+            .iter()
+            .enumerate()
+            .map(|(i, &rgb)| (i as f32 / (stops.len() - 1).max(1) as f32, rgb))
+            .collect();
+        let backdrop = self.backdrop;
+        self.scene = Box::new(std::array::from_fn(|i| {
+            let hue = sample(&stops, (i / RAMP) as f32 / (SCENE_LANES - 1) as f32);
+            mix(backdrop, hue, lift(i % RAMP))
+        }));
+        self
+    }
+}
+
+fn lift(level: usize) -> f32 {
+    ((level as f32 + 1.5) / (RAMP as f32 + 0.5)).powf(1.25)
+}
+
+fn sample(stops: &[(f32, Rgb)], at: f32) -> Rgb {
+    let next = stops
+        .iter()
+        .position(|&(stop, _)| stop >= at)
+        .unwrap_or(stops.len() - 1);
+    let (to, b) = stops[next];
+    let (from, a) = stops[next.saturating_sub(1)];
+    mix(
+        a,
+        b,
+        if to > from {
+            (at - from) / (to - from)
+        } else {
+            1.0
+        },
+    )
+}
+
+pub struct Colors {
+    keys: [Ink; SLOTS],
+    foreground: Vec<Vec<u8>>,
+    papers: Vec<Vec<u8>>,
+    /// Pairs of slots too similar to be worth repainting one as the other.
+    alike: Vec<u64>,
+    /// Pairs close enough that the change can wait a frame or two.
+    faint: Vec<u64>,
+    pub background: Vec<u8>,
 }
 
 pub fn spectrum_accents(colors: SpectrumColor, preset: SpectrumPalette) -> Option<Palette> {
@@ -343,100 +468,290 @@ fn swatches(
     (backdrop, tones, basic)
 }
 
+/// Colours for one of the original scenes under the chosen palette.
+pub fn scheme(palette: Palette, scene: Mode, accents: Option<Palette>) -> Scheme {
+    let (palette, tinted) = match (palette, scene) {
+        (Palette::Acid, Mode::Inferno) => (Palette::Amber, None),
+        (Palette::Acid, Mode::Orbit | Mode::Galaxy | Mode::Singularity) => (palette, Some(scene)),
+        (Palette::Acid, _) => (palette, None),
+        _ => (palette, Some(scene)),
+    };
+    let (backdrop, base, basic) = swatches(palette, tinted);
+    let scheme = Scheme {
+        backdrop,
+        base,
+        basic,
+        scene: Box::new([backdrop; SCENE_LEVELS]),
+        light: palette == Palette::Latte,
+    };
+    let [main, second, warm, cool, text] = base;
+    match scene {
+        Mode::Inferno => scheme.gradient(&[
+            (0.0, backdrop),
+            (0.16, mix(backdrop, warm, 0.30)),
+            (0.36, mix(backdrop, warm, 0.88)),
+            (0.56, second),
+            (0.75, main),
+            (0.90, cool),
+            (1.0, text),
+        ]),
+        Mode::Galaxy => scheme.gradient(&[
+            (0.0, backdrop),
+            (0.22, mix(backdrop, cool, 0.34)),
+            (0.46, mix(backdrop, second, 0.74)),
+            (0.68, main),
+            (0.86, mix(main, text, 0.55)),
+            (1.0, text),
+        ]),
+        Mode::Singularity => scheme.gradient(&[
+            (0.0, backdrop),
+            (0.20, mix(backdrop, warm, 0.26)),
+            (0.44, mix(mix(backdrop, warm, 0.62), second, 0.22)),
+            (0.68, main),
+            (0.88, mix(main, text, 0.62)),
+            (1.0, text),
+        ]),
+        Mode::Dimension => scheme.gradient(&[
+            (0.0, backdrop),
+            (0.24, mix(backdrop, second, 0.36)),
+            (0.50, second),
+            (0.74, main),
+            (1.0, text),
+        ]),
+        Mode::Spectrum => {
+            let hues = accents.map_or(base, |accent| swatches(accent, Some(Mode::Spectrum)).1);
+            scheme.hues(&hues)
+        }
+        Mode::Identity => scheme.hues(&[text, main, second, cool, warm]),
+        _ => scheme.hues(&base),
+    }
+}
+
 impl Colors {
-    pub fn new(
-        palette: Palette,
-        mode: ColorMode,
-        scene: Option<Mode>,
-        accents: Option<Palette>,
-    ) -> Self {
-        let (backdrop, tones, basic) = swatches(palette, scene);
-        let (_, spectrum, spectrum_basic) = accents.map_or((backdrop, tones, basic), |accent| {
-            swatches(accent, Some(Mode::Spectrum))
-        });
-        let light = palette == Palette::Latte;
+    pub fn new(scheme: &Scheme, mode: ColorMode) -> Self {
+        let rgb = scheme.slots();
         let background = match mode {
-            ColorMode::TrueColor => Color::Rgb {
-                r: backdrop.0,
-                g: backdrop.1,
-                b: backdrop.2,
-            },
-            ColorMode::Indexed => Color::AnsiValue(nearest(backdrop)),
-            ColorMode::Basic if light => Color::Grey,
+            ColorMode::TrueColor => true_color(scheme.backdrop),
+            ColorMode::Indexed => Color::AnsiValue(nearest(scheme.backdrop)),
+            ColorMode::Basic if scheme.light => Color::Grey,
             ColorMode::Basic => Color::Black,
             ColorMode::Plain => Color::Reset,
         };
-        let mut entries = [Color::Reset; LEVELS + 1];
-        for (lane, (tone, basic)) in tones
-            .into_iter()
-            .chain(spectrum)
-            .zip(basic.into_iter().chain(spectrum_basic))
-            .enumerate()
-        {
-            for level in 0..RAMP {
-                let mix = (level as f32 + 1.5) / (RAMP as f32 + 0.5);
-                let mix = mix.powf(1.25);
-                let channel = |dark: u8, bright: u8| {
-                    (dark as f32 + (bright as f32 - dark as f32) * mix).round() as u8
+        let entries: Vec<Color> = (0..SLOTS)
+            .map(|slot| match mode {
+                ColorMode::Plain => Color::Reset,
+                _ if slot == usize::from(INK) => Color::Reset,
+                _ if slot == usize::from(VOID) => background,
+                ColorMode::TrueColor => true_color(rgb[slot]),
+                ColorMode::Indexed => Color::AnsiValue(nearest(rgb[slot])),
+                ColorMode::Basic => {
+                    let (lane, level) = ((slot - 1) / RAMP, (slot - 1) % RAMP);
+                    let bright = scheme.basic.get(lane).copied();
+                    match (bright, level) {
+                        (Some(_), _) if scheme.light && lane == 4 => Color::Black,
+                        (Some(color), _) if scheme.light => dim(color),
+                        (Some(_), 0..8) => Color::DarkGrey,
+                        (Some(color), 8..16) => dim(color),
+                        (Some(color), _) => color,
+                        (None, _) => shaded_basic(rgb[slot], scheme),
+                    }
+                }
+            })
+            .collect();
+        let mut first = std::collections::HashMap::new();
+        let keys = std::array::from_fn(|slot| {
+            if slot == usize::from(INK) {
+                INK
+            } else {
+                *first
+                    .entry(format!("{:?}", entries[slot]))
+                    .or_insert(slot as Ink)
+            }
+        });
+        let unique = |slot: usize| usize::from(keys[slot]) == slot;
+        let foreground = (0..SLOTS)
+            .map(|slot| {
+                if unique(slot) {
+                    sgr(entries[slot], false)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let papers = (0..SLOTS)
+            .map(|slot| match slot {
+                0 => sgr(background, true),
+                _ if unique(slot) => sgr(entries[slot], true),
+                _ => Vec::new(),
+            })
+            .collect();
+        let mut alike = vec![0; (SLOTS * SLOTS).div_ceil(64)];
+        let mut faint = alike.clone();
+        for a in 0..SLOTS {
+            for b in 0..SLOTS {
+                let (same, close) = match mode {
+                    ColorMode::TrueColor => {
+                        let distance = apart(rgb[a], rgb[b]);
+                        // Faint stars and haze must not vanish into the backdrop.
+                        let empty = |slot| slot == usize::from(INK) || slot == usize::from(VOID);
+                        let limit = if empty(a) || empty(b) { 9 } else { 26 };
+                        (distance < limit * limit, distance < 64 * 64)
+                    }
+                    _ => (keys[a] == keys[b], keys[a] == keys[b]),
                 };
-                let (r, g, b) = (
-                    channel(backdrop.0, tone.0),
-                    channel(backdrop.1, tone.1),
-                    channel(backdrop.2, tone.2),
-                );
-                entries[1 + lane * RAMP + level] = match mode {
-                    ColorMode::TrueColor => Color::Rgb { r, g, b },
-                    ColorMode::Indexed => Color::AnsiValue(nearest((r, g, b))),
-                    ColorMode::Basic if light && lane % BASE_LANES == 4 => Color::Black,
-                    ColorMode::Basic if light => dim(basic),
-                    ColorMode::Basic if level < 4 => Color::DarkGrey,
-                    ColorMode::Basic if level < 8 => dim(basic),
-                    ColorMode::Basic => basic,
-                    ColorMode::Plain => Color::Reset,
-                };
+                let bit = a * SLOTS + b;
+                alike[bit / 64] |= u64::from(same) << (bit % 64);
+                faint[bit / 64] |= u64::from(close) << (bit % 64);
             }
         }
-        let keys = std::array::from_fn(|index| {
-            entries
-                .iter()
-                .position(|&color| color == entries[index])
-                .unwrap_or(index) as u8
-        });
-        let foreground = std::array::from_fn(|index| {
-            if keys[index] as usize == index {
-                sgr(entries[index], false)
-            } else {
-                Vec::new()
-            }
-        });
-        let papers = std::array::from_fn(|index| {
-            if index == 0 {
-                sgr(background, true)
-            } else if keys[index] as usize == index {
-                sgr(entries[index], true)
-            } else {
-                Vec::new()
-            }
-        });
         Self {
             keys,
             foreground,
             papers,
+            alike,
+            faint,
             background: sgr(background, true),
         }
     }
 
-    pub fn key(&self, id: u8) -> u8 {
-        self.keys[id as usize]
+    pub fn key(&self, id: Ink) -> Ink {
+        self.keys[usize::from(id)]
     }
 
-    pub fn paper(&self, key: u8) -> &[u8] {
-        &self.papers[key as usize]
+    /// Whether repainting one slot as the other would go unnoticed.
+    pub fn alike(&self, a: Ink, b: Ink) -> bool {
+        let pair = usize::from(a) * SLOTS + usize::from(b);
+        a == b || self.alike[pair / 64] >> (pair % 64) & 1 == 1
     }
 
-    pub fn foreground(&self, key: u8) -> &[u8] {
-        &self.foreground[key as usize]
+    /// Whether the change is mild enough to wait for the row's next turn.
+    pub fn faint(&self, a: Ink, b: Ink) -> bool {
+        let pair = usize::from(a) * SLOTS + usize::from(b);
+        a == b || self.faint[pair / 64] >> (pair % 64) & 1 == 1
     }
+
+    pub fn paper(&self, key: Ink) -> &[u8] {
+        &self.papers[usize::from(key)]
+    }
+
+    pub fn foreground(&self, key: Ink) -> &[u8] {
+        &self.foreground[usize::from(key)]
+    }
+}
+
+/// Squared RGB distance, weighted for how the eye sees each channel. One step
+/// of a dim ramp is about 15, one step of a bright ramp about 35.
+fn apart(a: Rgb, b: Rgb) -> i32 {
+    let red = (i32::from(a.0) + i32::from(b.0)) / 2;
+    let (dr, dg, db) = (
+        i32::from(a.0) - i32::from(b.0),
+        i32::from(a.1) - i32::from(b.1),
+        i32::from(a.2) - i32::from(b.2),
+    );
+    (((512 + red) * dr * dr) >> 8) + 4 * dg * dg + (((767 - red) * db * db) >> 8)
+}
+
+/// Turns any RGB value into the closest of the scene's own tones. Scenes can
+/// blend light freely and still leave with a small, deliberate palette.
+pub struct Mixer(Box<[Ink]>);
+
+impl Mixer {
+    const SIDE: usize = 32;
+
+    pub fn new(scheme: &Scheme) -> Self {
+        let weigh = |rgb: Rgb| {
+            [
+                f32::from(rgb.0) * 0.95,
+                f32::from(rgb.1) * 1.25,
+                f32::from(rgb.2) * 0.80,
+            ]
+        };
+        let lanes: Vec<_> = scheme
+            .scene
+            .as_chunks::<RAMP>()
+            .0
+            .iter()
+            .map(|ramp| (weigh(ramp[0]), weigh(ramp[RAMP - 1])))
+            .collect();
+        let backdrop = weigh(scheme.backdrop);
+        // Square-root spacing keeps precision in the shadows.
+        let channel = |i: usize| ((i as f32 + 0.5) / Self::SIDE as f32).powi(2) * 255.0;
+        let nearest = |i: usize| {
+            let (r, g, b) = (i >> 10, i >> 5 & 31, i & 31);
+            let want = [channel(r) * 0.95, channel(g) * 1.25, channel(b) * 0.80];
+            let apart = |a: [f32; 3]| (0..3).map(|k| (a[k] - want[k]).powi(2)).sum::<f32>();
+            let mut best = (apart(backdrop) * 0.7, INK);
+            for (lane, &(low, high)) in lanes.iter().enumerate() {
+                let length: f32 = (0..3).map(|k| (high[k] - low[k]).powi(2)).sum();
+                let along: f32 = (0..3)
+                    .map(|k| (high[k] - low[k]) * (want[k] - low[k]))
+                    .sum();
+                let level = (along / length.max(1.0) * (RAMP - 1) as f32)
+                    .round()
+                    .clamp(0.0, (RAMP - 1) as f32);
+                let t = level / (RAMP - 1) as f32;
+                let distance = apart(std::array::from_fn(|k| low[k] + (high[k] - low[k]) * t));
+                if distance < best.0 {
+                    best = (
+                        distance,
+                        (FIRST_SCENE + lane * RAMP + level as usize) as Ink,
+                    );
+                }
+            }
+            best.1
+        };
+        Self((0..Self::SIDE.pow(3)).map(nearest).collect())
+    }
+
+    /// Channels run from 0 to 1 and clip softly above that.
+    pub fn ink(&self, rgb: [f32; 3]) -> Ink {
+        let [r, g, b] =
+            rgb.map(|v| (v.clamp(0.0, 1.0).sqrt() * (Self::SIDE as f32 - 0.01)) as usize);
+        self.0[r << 10 | g << 5 | b]
+    }
+}
+
+fn true_color((r, g, b): Rgb) -> Color {
+    Color::Rgb { r, g, b }
+}
+
+fn basic_color(rgb: Rgb) -> Color {
+    const CHOICES: [(Color, Rgb); 8] = [
+        (Color::Red, (255, 90, 80)),
+        (Color::Green, (90, 220, 110)),
+        (Color::Yellow, (245, 205, 85)),
+        (Color::Blue, (90, 140, 255)),
+        (Color::Magenta, (235, 110, 220)),
+        (Color::Cyan, (90, 220, 230)),
+        (Color::Grey, (165, 165, 165)),
+        (Color::White, (240, 240, 240)),
+    ];
+    let apart = |(r, g, b): Rgb| {
+        (i32::from(rgb.0) - i32::from(r)).pow(2)
+            + (i32::from(rgb.1) - i32::from(g)).pow(2)
+            + (i32::from(rgb.2) - i32::from(b)).pow(2)
+    };
+    CHOICES
+        .into_iter()
+        .min_by_key(|&(_, rgb)| apart(rgb))
+        .map_or(Color::Grey, |(color, _)| color)
+}
+
+fn shaded_basic(rgb: Rgb, scheme: &Scheme) -> Color {
+    let peak = rgb.0.max(rgb.1).max(rgb.2);
+    if scheme.light {
+        return if peak < 110 {
+            Color::Black
+        } else {
+            dim(basic_color(rgb))
+        };
+    }
+    if peak < 78 {
+        return Color::DarkGrey;
+    }
+    let scale = |v: u8| (u32::from(v) * 255 / u32::from(peak)) as u8;
+    let color = basic_color((scale(rgb.0), scale(rgb.1), scale(rgb.2)));
+    if peak < 160 { dim(color) } else { color }
 }
 
 fn sgr(color: Color, background: bool) -> Vec<u8> {
@@ -514,14 +829,51 @@ fn nearest(rgb: Rgb) -> u8 {
 mod tests {
     use super::*;
 
+    fn acid(mode: ColorMode) -> Colors {
+        Colors::new(&scheme(Palette::Acid, Mode::Rain, None), mode)
+    }
+
     #[test]
     fn fallback_sequences_use_basic_ansi_codes() {
-        let basic = Colors::new(Palette::Acid, ColorMode::Basic, None, None);
+        let basic = acid(ColorMode::Basic);
         assert_eq!(basic.background, b"\x1b[40m");
         assert_eq!(basic.foreground(basic.key(shade(0, 1.0))), b"\x1b[93m");
         assert_eq!(basic.key(shade(0, 0.0)), basic.key(shade(3, 0.1)));
-        let plain = Colors::new(Palette::Acid, ColorMode::Plain, None, None);
+        let plain = acid(ColorMode::Plain);
         assert!(plain.background.is_empty());
         assert!(plain.foreground(plain.key(shade(0, 1.0))).is_empty());
+    }
+
+    #[test]
+    fn only_faint_steps_are_treated_as_alike() {
+        let colors = acid(ColorMode::TrueColor);
+        assert!(colors.alike(shade(3, 0.10), shade(3, 0.14)));
+        assert!(!colors.alike(shade(0, 0.9), shade(0, 1.0)));
+        assert!(!colors.alike(shade(0, 0.5), shade(1, 0.5)));
+        assert!(!colors.alike(INK, shade(0, 0.3)));
+    }
+
+    #[test]
+    fn gradients_rise_from_the_backdrop_without_gaps() {
+        assert_eq!(flow(0.0), INK);
+        let scheme = scheme(Palette::MochaDark, Mode::Inferno, None);
+        let bright = |ink: Ink| {
+            let (r, g, b) = scheme.scene[usize::from(ink) - FIRST_SCENE];
+            u32::from(r) + u32::from(g) + u32::from(b)
+        };
+        for step in 2..=96 {
+            let at = |step: u32| bright(flow(step as f32 / 96.0));
+            assert!(at(step).abs_diff(at(step - 1)) < 60);
+        }
+    }
+
+    #[test]
+    fn mixed_light_lands_on_the_closest_scene_tone() {
+        let scheme = scheme(Palette::Rgb, Mode::Spectrum, None);
+        let mixer = Mixer::new(&scheme);
+        assert_eq!(mixer.ink([0.027, 0.039, 0.055]), INK);
+        let ink = usize::from(mixer.ink([0.98, 0.33, 0.37])) - FIRST_SCENE;
+        let (r, g, b) = scheme.scene[ink];
+        assert!(r > 220 && g < 130 && b < 140, "{r} {g} {b}");
     }
 }
