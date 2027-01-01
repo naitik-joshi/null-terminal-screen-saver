@@ -4,6 +4,7 @@
 use crate::{
     canvas::{
         Picture, Point, Rgb, View, blend, ease, hex, noise, polygon, segment, slab, smooth, spline,
+        stamp,
     },
     scene::hash,
     terminal::{Cell, Frame},
@@ -20,7 +21,7 @@ pub fn scheme() -> Scheme {
             (0x0b0b0d, 0xf3f5f7),
             (0x1c0c04, 0xff7a1f),
             (0x0b0b0c, 0x26272a),
-            (0x080c0a, 0x2a4034),
+            (0x080c0a, 0x3d6450),
             (0x0b0b0c, 0x4b4d52),
         ],
     )
@@ -111,30 +112,73 @@ fn height(p: Point, edge: f32) -> f32 {
 }
 
 fn room(p: Point) -> Rgb {
-    let mut color = blend(hex(0x0b0b0c), hex(0x1b1b1e), smooth(-40.0, 40.0, p.1));
-    // A cowl and cape behind the mask, in one flat dark green.
+    let mut color = blend(hex(0x0b0b0c), hex(0x26272a), smooth(-30.0, 26.0, p.1));
+    // Rooftops across the street, with their water tanks.
+    let block = (p.0 / 13.0).floor();
+    let key = hash(block as i32 as u32 ^ 0x2d);
+    let (within, tall) = (p.0 - block * 13.0, 8.0 + (key % 17) as f32);
+    let top = 31.0 - tall;
+    let tank = (within - 6.5).abs();
+    let crown = match key >> 6 & 3 {
+        0 if tank < 2.4 => 7.4 - tank * 0.7,
+        0 if (tank - 2.0).abs() < 0.4 => 3.0,
+        1 if tank < 0.35 => 9.0,
+        2 if within < 5.0 => 2.6,
+        _ => 0.0,
+    };
+    if p.1 > top - crown {
+        color = hex(0x0b0b0c);
+        let (wx, wy) = (within.rem_euclid(3.2), (p.1 - top).rem_euclid(4.4));
+        let room = hash(key ^ (within / 3.2) as u32 ^ (((p.1 - top) / 4.4) as u32) << 6);
+        if p.1 > top + 2.0 && wx > 1.0 && wx < 2.3 && wy > 1.0 && wy < 3.0 && room % 7 == 0 {
+            color = hex(0x4b4d52);
+        }
+    }
+    // A hood and cape around the mask, in one dark green with long folds.
     let x = p.0.abs();
     let cowl = [
         (0.0, -39.5),
-        (14.0, -38.0),
-        (25.0, -30.0),
-        (29.5, -14.0),
-        (28.0, 8.0),
-        (30.0, 20.0),
-        (46.0, 28.0),
-        (62.0, 41.0),
-        (62.0, 60.0),
+        (12.0, -38.6),
+        (22.0, -33.0),
+        (28.6, -20.0),
+        (30.0, -4.0),
+        (28.0, 9.0),
+        (29.5, 19.0),
+        (44.0, 26.0),
+        (58.0, 36.0),
+        (64.0, 60.0),
         (0.0, 60.0),
     ];
     let cloth = polygon((x, p.1), &cowl);
     if cloth < 0.0 {
-        let fold = segment((x, p.1), (27.0, 14.0), (38.0, 48.0)).min(segment(
-            (x, p.1),
-            (20.0, 26.0),
-            (22.0, 48.0),
-        ));
-        let lit = smooth(-1.4, 0.0, cloth) * 0.5 + smooth(1.0, 0.2, fold) * 0.5;
-        color = blend(hex(0x0c1310), hex(0x22362b), lit);
+        // Light comes from the left, so each fold has one bright side.
+        let side = if p.0 < 0.0 { 1.0 } else { 0.62 };
+        let folds = [
+            ((26.0, 12.0), (41.0, 48.0), 1.5),
+            ((20.5, 24.0), (26.0, 48.0), 1.2),
+            ((12.0, 33.0), (13.0, 48.0), 1.0),
+            ((33.0, 23.0), (54.0, 48.0), 1.3),
+        ];
+        let mut light: f32 = 0.20 + smooth(-26.0, 10.0, -p.1) * 0.10;
+        for (a, b, width) in folds {
+            let fold = segment((x, p.1), a, b);
+            if fold < width {
+                light = 0.50;
+            } else if fold < width * 2.4 && x < a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1) {
+                light = 0.06;
+            }
+        }
+        // The lip of the hood, and the dark inside it.
+        if cloth > -2.0 && p.1 < 20.0 {
+            light = 0.78;
+        } else if x < 26.0 && p.1 < 24.0 && cloth < -3.6 {
+            light = 0.03;
+        }
+        color = blend(
+            hex(0x080c0a),
+            hex(0x3d6450),
+            (light * side * 12.0).round() / 12.0,
+        );
     }
     color
 }
@@ -277,6 +321,20 @@ impl Piece for Mask {
                 *light = steps(light.max(0.0));
             }
             f.mosaic(*x, *y, lights, |light| tone(0, light));
+        }
+
+        // Somebody is in there, and watches the lamp.
+        if (t / 5.1).fract() > 0.04 {
+            let look = (
+                (lamp.0 / 40.0).clamp(-1.0, 1.0) * 2.2,
+                (lamp.1 / 40.0).clamp(-1.0, 1.0) * 1.0,
+            );
+            for side in [-1.0, 1.0] {
+                let at = (side * 11.6 + look.0, -3.8 + look.1);
+                let eye = |p: Point| ((p.0 - at.0) / 1.25).hypot((p.1 - at.1) / 0.9) * 0.9 - 0.9;
+                let area = (at.0 - 3.0, at.1 - 2.0, at.0 + 3.0, at.1 + 2.0);
+                stamp(f, &view, area, eye, |_| tone(0, 0.58 + self.glow * 0.3));
+            }
         }
 
         // The square. It is the only colour here, and it keeps the beat.
