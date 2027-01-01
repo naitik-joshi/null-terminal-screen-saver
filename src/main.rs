@@ -1,9 +1,14 @@
 mod app;
 mod audio;
+// The tribute scenes in docs/plan-v7.md are the first to need all of it.
+#[allow(dead_code)]
+mod canvas;
 mod config;
 mod cycle;
 mod identity;
 mod information;
+#[cfg(test)]
+mod lab;
 mod metrics;
 mod scene;
 mod settings;

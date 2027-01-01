@@ -21,7 +21,7 @@ const FIRST_SCENE: usize = 1 + BASE_LANES * RAMP;
 const SCENE_LEVELS: usize = SCENE_LANES * RAMP;
 /// Distinct shades [`flow`] uses. Neighbouring cells share a shade, which keeps
 /// runs long and the byte stream short.
-const FLOW_STEPS: f32 = 96.0;
+const FLOW_STEPS: f32 = 48.0;
 
 /// Nothing painted: the terminal background shows through.
 pub const INK: Ink = 0;
@@ -75,6 +75,17 @@ fn step_of(lane: usize, light: f32) -> Ink {
     (1 + lane * RAMP + (light.clamp(0.0, 1.0) * (RAMP - 1) as f32).round() as usize) as Ink
 }
 
+/// Hues Spectrum blends between, and the brightness steps each of them has.
+const HUES: usize = 24;
+const HUE_STEPS: usize = SCENE_LEVELS / HUES;
+
+/// A place on the scene's hue circle, from 0 to 1, at a brightness.
+pub fn hue(position: f32, light: f32) -> Ink {
+    let hue = (position.clamp(0.0, 1.0) * (HUES - 1) as f32).round() as usize;
+    let level = (light.clamp(0.0, 1.0) * (HUE_STEPS - 1) as f32).round() as usize;
+    (FIRST_SCENE + hue * HUE_STEPS + level) as Ink
+}
+
 /// A position along the scene's continuous gradient. Zero is the backdrop.
 pub fn flow(position: f32) -> Ink {
     let step = (position.clamp(0.0, 1.0) * FLOW_STEPS).round();
@@ -111,6 +122,7 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 
 impl Scheme {
     /// Sixteen independent ramps, each running from a shadow to a light.
+    #[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
     pub fn ramps(backdrop: Rgb, base: [Rgb; BASE_LANES], ramps: [(Rgb, Rgb); SCENE_LANES]) -> Self {
         Self {
             backdrop,
@@ -124,12 +136,20 @@ impl Scheme {
         }
     }
 
+    /// Replace the scene tones with separate ramps, shadow first.
+    fn lanes(mut self, ramps: &[(Rgb, Rgb)]) -> Self {
+        self.scene = Box::new(std::array::from_fn(|i| {
+            let (low, high) = ramps[(i / RAMP).min(ramps.len() - 1)];
+            mix(low, high, (i % RAMP) as f32 / (RAMP - 1) as f32)
+        }));
+        self
+    }
+
     /// The true colour of every slot, in slot order.
     pub fn slots(&self) -> Vec<Rgb> {
-        let base = self
-            .base
-            .iter()
-            .flat_map(|&tone| (0..RAMP).map(move |level| mix(self.backdrop, tone, lift(level))));
+        let base = self.base.iter().flat_map(|&tone| {
+            (0..RAMP).map(move |level| mix(self.backdrop, tone, lift(level as f32)))
+        });
         std::iter::once(self.backdrop)
             .chain(base)
             .chain(self.scene.iter().copied())
@@ -154,15 +174,16 @@ impl Scheme {
             .collect();
         let backdrop = self.backdrop;
         self.scene = Box::new(std::array::from_fn(|i| {
-            let hue = sample(&stops, (i / RAMP) as f32 / (SCENE_LANES - 1) as f32);
-            mix(backdrop, hue, lift(i % RAMP))
+            let hue = sample(&stops, (i / HUE_STEPS) as f32 / (HUES - 1) as f32);
+            let level = (i % HUE_STEPS) as f32 * (RAMP - 1) as f32 / (HUE_STEPS - 1) as f32;
+            mix(backdrop, hue, lift(level))
         }));
         self
     }
 }
 
-fn lift(level: usize) -> f32 {
-    ((level as f32 + 1.5) / (RAMP as f32 + 0.5)).powf(1.25)
+fn lift(level: f32) -> f32 {
+    ((level + 1.5) / (RAMP as f32 + 0.5)).powf(1.25)
 }
 
 fn sample(stops: &[(f32, Rgb)], at: f32) -> Rgb {
@@ -488,12 +509,12 @@ pub fn scheme(palette: Palette, scene: Mode, accents: Option<Palette>) -> Scheme
     match scene {
         Mode::Inferno => scheme.gradient(&[
             (0.0, backdrop),
-            (0.16, mix(backdrop, warm, 0.30)),
-            (0.36, mix(backdrop, warm, 0.88)),
-            (0.56, second),
-            (0.75, main),
-            (0.90, cool),
-            (1.0, text),
+            (0.16, mix(backdrop, warm, 0.24)),
+            (0.34, mix(backdrop, mix(warm, main, 0.12), 0.58)),
+            (0.54, mix(warm, main, 0.36)),
+            (0.72, main),
+            (0.88, cool),
+            (1.0, mix(cool, text, 0.8)),
         ]),
         Mode::Galaxy => scheme.gradient(&[
             (0.0, backdrop),
@@ -522,6 +543,20 @@ pub fn scheme(palette: Palette, scene: Mode, accents: Option<Palette>) -> Scheme
             let hues = accents.map_or(base, |accent| swatches(accent, Some(Mode::Spectrum)).1);
             scheme.hues(&hues)
         }
+        // The sun's corona and face, then a pair of tones for each planet.
+        Mode::Orbit => scheme.lanes(&[
+            (backdrop, main),
+            (mix(main, warm, 0.45), mix(main, text, 0.92)),
+            (backdrop, second),
+            (backdrop, mix(second, text, 0.6)),
+            (backdrop, warm),
+            (backdrop, mix(warm, text, 0.5)),
+            (backdrop, cool),
+            (backdrop, mix(cool, text, 0.55)),
+            (backdrop, mix(main, warm, 0.5)),
+            (backdrop, mix(main, text, 0.55)),
+            (backdrop, text),
+        ]),
         Mode::Identity => scheme.hues(&[text, main, second, cool, warm]),
         _ => scheme.hues(&base),
     }
@@ -655,6 +690,7 @@ fn apart(a: Rgb, b: Rgb) -> i32 {
 /// blend light freely and still leave with a small, deliberate palette.
 pub struct Mixer(Box<[Ink]>);
 
+#[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
 impl Mixer {
     const SIDE: usize = 32;
 
@@ -861,15 +897,15 @@ mod tests {
             let (r, g, b) = scheme.scene[usize::from(ink) - FIRST_SCENE];
             u32::from(r) + u32::from(g) + u32::from(b)
         };
-        for step in 2..=96 {
-            let at = |step: u32| bright(flow(step as f32 / 96.0));
-            assert!(at(step).abs_diff(at(step - 1)) < 60);
+        for step in 2..=48 {
+            let at = |step: u32| bright(flow(step as f32 / 48.0));
+            assert!(at(step).abs_diff(at(step - 1)) < 90);
         }
     }
 
     #[test]
     fn mixed_light_lands_on_the_closest_scene_tone() {
-        let scheme = scheme(Palette::Rgb, Mode::Spectrum, None);
+        let scheme = scheme(Palette::Rgb, Mode::Orbit, None);
         let mixer = Mixer::new(&scheme);
         assert_eq!(mixer.ink([0.027, 0.039, 0.055]), INK);
         let ink = usize::from(mixer.ink([0.98, 0.33, 0.37])) - FIRST_SCENE;
