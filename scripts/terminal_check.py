@@ -201,7 +201,9 @@ with open(os.environ["NULL_TEST_CHILDREN"], "a") as children:
     print(f"{os.getpid()}\t{cfg.parent}", file=children)
 at = time.monotonic()
 while True:
-    gain = "430;" if (time.monotonic() - at) % 4 < 1.55 else "0;"
+    # NULL waits about two seconds before it calls a pause silence, and a busy
+    # machine stretches every sleep, so the pause is far longer than that.
+    gain = "430;" if (time.monotonic() - at) % 8 < 1.55 else "0;"
     print(gain * 64, flush=True)
     time.sleep(1 / 30)
 """)
@@ -237,8 +239,8 @@ while True:
             app.quit_with()
     with Session(binary, ["spectrum", "--audio-setup"], fixture_env) as app:
         # Differential rendering can preserve the existing "AUDIO " prefix.
-        app.until(b"LIVE")
-        app.until(b"LISTENING")
+        app.until(b"LIVE", timeout=12)
+        app.until(b"LISTENING", timeout=12)
         app.send(b"a")
         app.until(lambda _: len(recorded()) == 1 and reaped(recorded()[0]))
         app.send(b"a")
@@ -259,8 +261,8 @@ while True:
         app.until(ENTER)
         app.send(b"m")
         app.until(b"IMULATED")
-        app.until(b"LIVE")
-        app.until(b"IMULATED")
+        app.until(b"LIVE", timeout=12)
+        app.until(b"IMULATED", timeout=12)
         app.send(b"a")
         app.until(lambda _: len(recorded()) == 3 and reaped(recorded()[-1]))
         app.send(b"m")
