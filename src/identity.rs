@@ -2,7 +2,7 @@ use crate::{
     audio::Signal,
     canvas::{compose, ease, fit, lerp, smooth},
     config::{Layout, Mode},
-    scene::{SceneFrame, hash},
+    scene::{Exhibit, SceneFrame, hash},
     terminal::{Cell, Frame},
     theme::{INK, Ink, hue, shade},
 };
@@ -62,6 +62,33 @@ impl Glyph {
         let (tx, ty) = (x - x.floor(), y - y.floor());
         let row = |y| lerp(self.at(ix, y), self.at(ix + 1, y), tx);
         smooth(0.30, 0.70, lerp(row(iy), row(iy + 1), ty))
+    }
+}
+
+/// A letter of the title for other scenes to draw with, one unit tall.
+pub struct Letter {
+    glyph: Glyph,
+    top: f32,
+    tall: f32,
+}
+
+impl Letter {
+    pub fn new(ch: u8) -> Self {
+        let glyph = Glyph::get(ch);
+        let (top, bottom) = glyph.rows().unwrap_or((0, MASK_HEIGHT - 1));
+        Self {
+            glyph,
+            top: top as f32,
+            tall: (bottom + 1 - top) as f32,
+        }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.glyph.width as f32 / self.tall
+    }
+
+    pub fn holds(&self, x: f32, y: f32) -> bool {
+        (0.0..1.0).contains(&y) && self.glyph.sample(x * self.tall, self.top + y * self.tall) > 0.5
     }
 }
 
@@ -419,7 +446,9 @@ fn label(f: &mut Frame, ctx: &SceneFrame<'_>) {
         .take(shown)
         .filter(|(line, _)| !line.is_empty());
     let height = lines.clone().count() as i32;
+    let seat = Exhibit::of(ctx.config).map(|exhibit| exhibit.seats().1);
     let layout = match (id.layout, ctx.config.scene) {
+        (Layout::Auto, Mode::Records | Mode::Worlds) => seat.unwrap_or_default(),
         (Layout::Auto, Mode::Identity) => Layout::Center,
         // Flames stand on the lower edge, so the name moves out of them.
         (Layout::Auto, Mode::Inferno) => Layout::TopLeft,

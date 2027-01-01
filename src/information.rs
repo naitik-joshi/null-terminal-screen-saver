@@ -12,6 +12,7 @@ use chrono::{DateTime, Local, Timelike};
 
 use crate::{
     config::{ClockFormat, ClockStyle, Config, DateStyle, Layout, Mode, WeatherUnit},
+    scene::Exhibit,
     terminal::Frame,
     theme::shade,
 };
@@ -149,7 +150,14 @@ impl Information {
 
     fn compose(&self, frame: &mut Frame, config: &Config, now: Instant) {
         let has_clock = !self.time.is_empty();
-        let (style, size) = clock::fit(config.clock_style, &self.time, frame.w, frame.h);
+        let exhibit = Exhibit::of(config);
+        // In a small window big digits would cover half of a drawing.
+        let wanted = if exhibit.is_some() && (frame.w < 112 || frame.h < 30) {
+            ClockStyle::Compact
+        } else {
+            config.clock_style
+        };
+        let (style, size) = clock::fit(wanted, &self.time, frame.w, frame.h);
         let height = if has_clock { size.1 } else { 0 };
         let meta = [
             self.date.as_str(),
@@ -161,7 +169,9 @@ impl Information {
             return;
         }
         let mode = config.scene;
+        let seat = exhibit.map(|exhibit| exhibit.seats().0);
         let layout = match (config.information_layout, mode) {
+            (Layout::Auto, Mode::Records | Mode::Worlds) => seat.unwrap_or_default(),
             (Layout::Auto, Mode::Identity | Mode::Dimension) => Layout::BottomRight,
             (Layout::Auto, Mode::Rain) => Layout::Center,
             (Layout::Auto, Mode::Spectrum | Mode::Orbit | Mode::Galaxy | Mode::Singularity) => {
