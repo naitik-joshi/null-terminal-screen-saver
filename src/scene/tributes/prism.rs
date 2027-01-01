@@ -2,8 +2,10 @@
 //! that carry the music, with a heartbeat running down the beam.
 
 use crate::{
+    audio::BANDS,
     canvas::{
-        Picture, Point, Rgb, View, add, blend, ease, hex, lerp, polygon, segment, smooth, strata,
+        Picture, Point, Rgb, View, add, blend, cloud, disc, ease, hex, lerp, polygon, segment,
+        smooth, strata,
     },
     terminal::Frame,
     theme::{INK, Ink, Scheme, tone},
@@ -12,6 +14,8 @@ use crate::{
 use super::{Piece, SceneFrame};
 
 const WHITE: usize = 6;
+/// Frequency bands for each colour.
+const PER: usize = BANDS / 6;
 const BACKDROP: u32 = 0x05060b;
 
 pub fn scheme() -> Scheme {
@@ -46,11 +50,33 @@ pub struct Prism {
     beat: f32,
 }
 
+/// The dark side of a moon, far behind, with the sun only just on its rim.
+const MOON: (Point, f32) = ((-8.0, -5.0), 37.0);
+const FLOOR: f32 = 22.0;
+
+/// The table keeps a faint copy of the glass.
+fn scene(p: Point) -> Rgb {
+    if p.1 < FLOOR {
+        return glass(p);
+    }
+    let deep = p.1 - FLOOR;
+    let copy = glass((p.0, FLOOR - 0.6 - deep * 1.25));
+    blend(hex(BACKDROP), copy, 0.34 * (1.0 - deep / 17.0).max(0.0))
+}
+
 fn glass(p: Point) -> Rgb {
     let back = FRONT.map(|(x, y)| (x + DEEP.0, y + DEEP.1));
     let side = [FRONT[0], back[0], back[2], FRONT[2]];
     let edge = hex(0xa6c8ee);
     let mut color = hex(BACKDROP);
+    let moon = disc(p, MOON.0, MOON.1);
+    if moon < 0.0 {
+        let lit = (p.0 - MOON.0.0) * -0.62 + (p.1 - MOON.0.1) * -0.78;
+        let rim = (moon / 1.5).exp() * smooth(6.0, 34.0, lit);
+        let seas = cloud(p.0 * 0.06 + 3.0, p.1 * 0.06, 3);
+        let earth = smooth(-20.0, 40.0, lit) * (0.10 + seas * 0.10);
+        color = add(color, hex(0x54739f), earth * 0.55 + rim * 0.62);
+    }
     if polygon(p, &side) < 0.0 {
         let t = smooth(-30.0, 22.0, p.1);
         color = blend(hex(0x0c121d), hex(0x1a2740), t);
@@ -90,14 +116,17 @@ fn along(a: Point, b: Point, t: f32) -> Point {
 impl Piece for Prism {
     fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
         let view = View::of(f);
-        self.picture.show(f, &view, glass);
+        self.picture.show(f, &view, scene);
 
         let aim = ctx
             .mouse
             .map_or(0.0, |at| (view.cell(at).1 / 40.0).clamp(-1.0, 1.0));
         self.tilt = ease(self.tilt, aim, 3.0, ctx.dt);
         for (band, level) in self.levels.iter_mut().enumerate() {
-            let heard = ctx.audio.bands[band * 5..band * 5 + 5].iter().sum::<f32>() / 5.0;
+            let heard = ctx.audio.bands[band * PER..(band + 1) * PER]
+                .iter()
+                .sum::<f32>()
+                / PER as f32;
             let rate = if heard > *level { 16.0 } else { 5.0 };
             *level = ease(*level, heard, rate, ctx.dt);
         }
@@ -187,6 +216,27 @@ impl Piece for Prism {
                 layers[j].0 = layers[j].0.max(layers[j - 1].0);
             }
             strata(f, col, &layers);
+            // The middle band is where the heart shows up on the monitor.
+            let trace = |x: f32| {
+                let near = self.pulses.iter().map(|age| x - left - age * 95.0);
+                let near = near.min_by(|a, b| a.abs().total_cmp(&b.abs()));
+                let d = near.unwrap_or(f32::MAX);
+                let bump = |at: f32, wide: f32| (1.0 - ((d - at) / wide).abs()).max(0.0);
+                let beat = bump(9.0, 2.6) * 1.4 - bump(3.0, 1.1) * 1.8 + bump(0.6, 1.5) * 8.6
+                    - bump(-1.8, 1.2) * 4.2
+                    + bump(-8.0, 3.2) * 2.2;
+                let fade = smooth(26.0, 6.0, d.abs());
+                let middle = (border(3, x) + border(4, x)) * 0.5;
+                (middle - beat, fade)
+            };
+            if x > exits[6].0 {
+                let ((a, fade), (b, _)) = (trace(x - 0.45), trace(x + 0.45));
+                if fade > 0.05 {
+                    let ink = tone(WHITE, steps(0.55 + fade * 0.45));
+                    let (top, bottom) = (a.min(b) - 0.36, a.max(b) + 0.36);
+                    strata(f, col, &[(row(top), ink), (row(bottom), INK)]);
+                }
+            }
         }
     }
 }
