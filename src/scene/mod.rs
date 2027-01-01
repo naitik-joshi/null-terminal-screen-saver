@@ -5,6 +5,7 @@ mod inferno;
 mod rain;
 mod singularity;
 mod spectrum;
+mod tributes;
 
 use crate::{
     config::{Config, Mode, Palette},
@@ -16,6 +17,8 @@ use dimension::Dimension;
 use inferno::Inferno;
 use rain::Rain;
 use spectrum::Spectrum;
+pub use tributes::Exhibit;
+use tributes::Tributes;
 
 use crate::audio::Signal;
 
@@ -60,6 +63,7 @@ pub struct Look {
     scene: Mode,
     palette: Palette,
     accents: Option<Palette>,
+    exhibit: Option<Exhibit>,
 }
 
 impl Look {
@@ -70,11 +74,15 @@ impl Look {
             accents: (config.scene == Mode::Spectrum)
                 .then(|| spectrum_accents(config.spectrum_color, config.spectrum_palette))
                 .flatten(),
+            exhibit: Exhibit::of(config),
         }
     }
 
     pub fn scheme(&self) -> Scheme {
-        scheme(self.palette, self.scene, self.accents)
+        self.exhibit.map_or_else(
+            || scheme(self.palette, self.scene, self.accents),
+            Exhibit::scheme,
+        )
     }
 }
 
@@ -84,6 +92,7 @@ pub struct Scenes {
     dimension: Dimension,
     inferno: Inferno,
     cosmos: Cosmos,
+    tributes: Tributes,
 }
 
 impl Scenes {
@@ -94,6 +103,7 @@ impl Scenes {
             dimension: Dimension::default(),
             inferno: Inferno::new(seed ^ 0xa1e7_96b3),
             cosmos: Cosmos::new(seed ^ 0x4714_869a),
+            tributes: Tributes::default(),
         }
     }
 
@@ -107,6 +117,7 @@ impl Scenes {
             Mode::Orbit => self.cosmos.orbit(frame, ctx),
             Mode::Galaxy => self.cosmos.galaxy(frame, ctx),
             Mode::Singularity => self.cosmos.singularity(frame, ctx),
+            Mode::Records | Mode::Worlds => self.tributes.draw(frame, ctx),
         }
     }
 }
@@ -134,6 +145,10 @@ mod tests {
         for &theme in Palette::value_variants() {
             for index in 0..Mode::COUNT as isize {
                 let mode = step(Mode::Identity, index);
+                // Tributes bring their own palettes and have their own tests.
+                if matches!(mode, Mode::Records | Mode::Worlds) {
+                    continue;
+                }
                 let config = Config {
                     scene: mode,
                     theme,

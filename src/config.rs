@@ -29,6 +29,8 @@ pub enum Mode {
     Galaxy,
     #[serde(alias = "hyperspace")]
     Singularity,
+    Records,
+    Worlds,
 }
 
 choices!(Palette {
@@ -149,6 +151,20 @@ pub enum SpectrumStyle {
     #[value(alias = "waterfall")]
     Terrain,
 }
+choices!(Record {
+    Prism,
+    Vinyl,
+    Mask,
+    LateShow,
+    Curtain
+});
+choices!(World {
+    Leviathan,
+    Liberty,
+    Codec,
+    Trigger,
+    Fog
+});
 choices!(SpectrumColor {
     Global,
     Frequency,
@@ -248,6 +264,8 @@ pub struct Config {
     pub spectrum_color: SpectrumColor,
     pub spectrum_palette: SpectrumPalette,
     pub dimension: DimensionObject,
+    pub record: Record,
+    pub world: World,
     pub identity: Identity,
 }
 
@@ -289,13 +307,15 @@ impl Default for Config {
             spectrum_color: SpectrumColor::Frequency,
             spectrum_palette: SpectrumPalette::Global,
             dimension: DimensionObject::Auto,
+            record: Record::Prism,
+            world: World::Leviathan,
             identity: Identity::default(),
         }
     }
 }
 
 /// Which picture is on screen. Changing any part of it plays a scene change.
-pub type Stage = (Mode, SpectrumStyle, DimensionObject);
+pub type Stage = (Mode, SpectrumStyle, DimensionObject, Record, World);
 
 pub const TEXT_LIMIT: usize = 72;
 
@@ -312,7 +332,13 @@ pub fn sanitize(text: &str) -> String {
 
 impl Config {
     pub fn stage(&self) -> Stage {
-        (self.scene, self.spectrum, self.dimension)
+        (
+            self.scene,
+            self.spectrum,
+            self.dimension,
+            self.record,
+            self.world,
+        )
     }
 
     fn normalized(mut self) -> Self {
@@ -470,6 +496,18 @@ pub enum Launch {
     Galaxy,
     #[command(alias = "hyperspace")]
     Singularity,
+    /// Five pieces for records worth keeping.
+    Records {
+        /// Stay on one piece.
+        #[arg(value_enum)]
+        piece: Option<Record>,
+    },
+    /// Five places from games worth replaying.
+    Worlds {
+        /// Stay on one place.
+        #[arg(value_enum)]
+        piece: Option<World>,
+    },
     /// Print terminal, configuration and audio information.
     Doctor,
 }
@@ -485,6 +523,8 @@ impl Cli {
                 .object
                 .is_some_and(|object| object != DimensionObject::Auto),
             Mode::Spectrum => self.style.is_some(),
+            Mode::Records => matches!(self.command, Some(Launch::Records { piece: Some(_) })),
+            Mode::Worlds => matches!(self.command, Some(Launch::Worlds { piece: Some(_) })),
             _ => false,
         }
     }
@@ -499,6 +539,14 @@ impl Cli {
             Some(Launch::Orbit) => Mode::Orbit,
             Some(Launch::Galaxy) => Mode::Galaxy,
             Some(Launch::Singularity) => Mode::Singularity,
+            Some(Launch::Records { piece }) => {
+                config.record = piece.unwrap_or(config.record);
+                Mode::Records
+            }
+            Some(Launch::Worlds { piece }) => {
+                config.world = piece.unwrap_or(config.world);
+                Mode::Worlds
+            }
             _ => config.scene,
         };
         if let Some(text) = &self.text {
@@ -545,7 +593,7 @@ impl Cli {
 }
 
 impl Mode {
-    pub const COUNT: u32 = 8;
+    pub const COUNT: u32 = 10;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -557,12 +605,52 @@ impl Mode {
             Self::Orbit => "Orbit",
             Self::Galaxy => "Galaxy",
             Self::Singularity => "Singularity",
+            Self::Records => "Records",
+            Self::Worlds => "Worlds",
+        }
+    }
+}
+
+impl Record {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prism => "Prism",
+            Self::Vinyl => "Vinyl",
+            Self::Mask => "Mask",
+            Self::LateShow => "Late Show",
+            Self::Curtain => "Curtain",
+        }
+    }
+}
+
+impl World {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Leviathan => "Leviathan",
+            Self::Liberty => "Liberty",
+            Self::Codec => "Codec",
+            Self::Trigger => "Trigger",
+            Self::Fog => "Fog",
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tribute_can_be_opened_by_name_and_then_stays_put() {
+        let cli = Cli::try_parse_from(["null", "records", "late-show"]).unwrap();
+        let config = cli.apply(Config::default());
+        assert_eq!(
+            (config.scene, config.record),
+            (Mode::Records, Record::LateShow)
+        );
+        assert!(cli.variant_locked(Mode::Records));
+        let cli = Cli::try_parse_from(["null", "worlds"]).unwrap();
+        assert_eq!(cli.apply(Config::default()).scene, Mode::Worlds);
+        assert!(!cli.variant_locked(Mode::Worlds));
+    }
+
     use super::*;
 
     #[test]
