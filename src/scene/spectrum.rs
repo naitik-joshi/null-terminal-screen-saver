@@ -308,6 +308,9 @@ impl Spectrum {
         let room = (f.h as f32 - 3.0).max(3.0);
         let t = self.time;
         let mut folds = Vec::with_capacity(SASHES * folds_each);
+        // Two columns are as wide as one is tall, so light falls in squares. Only
+        // the outlines need every column.
+        let mut tones = [[INK; 11]; SASHES];
         for x in 0..span {
             let p = x as f32 / (span - 1).max(1) as f32;
             let taper = (p * PI).sin().max(0.0).powf(0.55);
@@ -333,26 +336,28 @@ impl Spectrum {
                     } else {
                         cos.max(0.10)
                     };
-                for fold in 0..folds_each {
+                for (fold, tone) in tones[sash][..folds_each].iter_mut().enumerate() {
                     let v = (fold as f32 + 0.5) / folds_each as f32 * 2.0 - 1.0;
                     // The cloth is curved, so each fold faces its own way.
                     let facing = (turn + v * 0.95 - 0.65).cos();
                     let sheen = facing.max(0.0).powi(9);
                     let weave = if fold % 2 == 0 { 0.035 } else { -0.035 };
                     let depth = nearer + v * wide * sin;
-                    let light = 0.19
-                        + facing.abs() * 0.40
-                        + sheen * 0.52
-                        + weave
-                        + loud * 0.10
-                        + (depth / room * 0.5).clamp(-0.08, 0.08)
-                        - if cos < 0.0 { 0.12 } else { 0.0 };
-                    let tint = place * 0.90 + s * 0.05 + if cos < 0.0 { 0.07 } else { 0.0 };
+                    if x % 2 == 0 {
+                        let light = 0.19
+                            + facing.abs() * 0.40
+                            + sheen * 0.52
+                            + weave
+                            + loud * 0.10
+                            + (depth / room * 0.5).clamp(-0.08, 0.08)
+                            - if cos < 0.0 { 0.12 } else { 0.0 };
+                        let tint = place * 0.90 + s * 0.05 + if cos < 0.0 { 0.07 } else { 0.0 };
+                        let tint = (tint * 14.0).round() / 14.0;
+                        *tone = color(ctx, tint, loud, light.max(0.10), sash);
+                    }
                     let (a, b) = (v - 1.0 / folds_each as f32, v + 1.0 / folds_each as f32);
                     let (a, b) = (center + a * half, center + b * half);
-                    let tint = (tint * 14.0).round() / 14.0;
-                    let ink = color(ctx, tint, loud, light.max(0.10), sash);
-                    folds.push((depth, a.min(b), a.max(b), ink));
+                    folds.push((depth, a.min(b), a.max(b), *tone));
                 }
                 edge = (center, wide, place);
             }
