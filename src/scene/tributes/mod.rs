@@ -2,6 +2,7 @@
 //! one picture painted ahead of time, with a few living parts on top. They are
 //! original drawings: no logos, no cover scans, no portraits and no lyrics.
 
+mod curtain;
 mod late_show;
 mod mask;
 mod prism;
@@ -41,6 +42,7 @@ impl Exhibit {
             Self::Record(Record::Vinyl) => vinyl::scheme(),
             Self::Record(Record::Mask) => mask::scheme(),
             Self::Record(Record::LateShow) => late_show::scheme(),
+            Self::Record(Record::Curtain) => curtain::scheme(),
             _ => prism::scheme(),
         }
     }
@@ -52,6 +54,7 @@ impl Exhibit {
             Self::Record(Record::Vinyl) => Box::new(vinyl::Vinyl::new(&scheme)),
             Self::Record(Record::Mask) => Box::new(mask::Mask::new(&scheme)),
             Self::Record(Record::LateShow) => Box::new(late_show::LateShow::new(&scheme)),
+            Self::Record(Record::Curtain) => Box::new(curtain::Curtain::new(&scheme)),
             _ => Box::new(prism::Prism::new(&scheme)),
         }
     }
