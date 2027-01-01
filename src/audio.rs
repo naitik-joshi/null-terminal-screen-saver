@@ -550,7 +550,7 @@ struct Link {
 
 /// An offline control signal. The envelopes share a beat clock and each
 /// phrase changes the pitch and emphasis of the swept frequency peaks.
-fn simulated_signal(time: f32, seed: f32) -> Signal {
+pub(crate) fn simulated_signal(time: f32, seed: f32) -> Signal {
     use std::f32::consts::TAU;
 
     let beat = time * 1.92;
