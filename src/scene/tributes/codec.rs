@@ -47,152 +47,291 @@ pub struct Codec {
     alarm: Option<f32>,
 }
 
-/// Flat shading for a head and shoulders, from 1 (dark) to 5 (bright).
+/// What both faces share, lit from the left: the eyes, nose and hollows.
+fn features(p: Point, jaw: f32, turn: f32) -> usize {
+    let (x, y) = p;
+    let side = (x.abs(), y);
+    let mut shade = if x < turn { 4 } else { 3 };
+    // The far cheek and the edge of the jaw fall away from the light.
+    if x > 5.4 + y * 0.06 || jaw > -0.9 && y > 1.0 {
+        shade = 2;
+    }
+    if segment(side, (5.6, 0.4), (3.9, 3.4)) < 0.55 {
+        shade -= 1;
+    }
+    // Bags under the eyes: neither of them sleeps much.
+    if segment(side, (2.4, -1.5), (5.2, -1.9)) < 0.42 {
+        shade = if x < turn { 3 } else { 2 };
+    }
+    // The shadow of the brow, the white of the eye and the eye itself.
+    if ((side.0 - 3.8) / 2.5).hypot((y + 3.8) / 1.7) < 1.0 {
+        shade = 1;
+    }
+    if ((side.0 - 3.7) / 1.9).hypot((y + 3.5) / 0.95) < 1.0 {
+        shade = if x < 0.0 { 5 } else { 4 };
+    }
+    if disc((x, y), (3.9, -3.5), 0.85).min(disc((x, y), (-3.4, -3.5), 0.85)) < 0.0 {
+        shade = 0;
+    }
+    if segment(side, (1.3, -4.9), (6.3, -6.2)) < 0.72 {
+        shade = 1;
+    }
+    // A straight nose with its shadow on the far side.
+    let nose = polygon(p, &[(0.7, -3.6), (2.6, 0.9), (1.9, 1.9), (0.5, 1.7)]);
+    if nose < 0.0 {
+        shade = 2;
+    }
+    if segment(p, (0.0, -3.4), (-0.3, 0.6)) < 0.48 {
+        shade = 5;
+    }
+    if segment(p, (-1.5, 1.9), (1.7, 2.1)) < 0.42 {
+        shade = 1;
+    }
+    shade
+}
+
+/// Flat shading for a head and shoulders, from 0 (dark) to 5 (bright).
 fn portrait(p: Point, colonel: bool) -> usize {
-    let mut shade = 1;
+    let (x, y) = p;
+    // Light falls off the wall behind them in two soft steps.
+    let wall = (x + 7.0).hypot(y + 6.0);
+    let mut shade = usize::from(wall < 21.0);
     let chest = polygon(
         p,
         &[
-            (-17.0, 24.0),
-            (-15.0, 14.5),
-            (-6.0, 10.5),
-            (6.0, 10.5),
-            (15.0, 14.5),
-            (17.0, 24.0),
+            (-17.8, 24.0),
+            (-16.4, 15.4),
+            (-11.0, 12.6),
+            (-5.4, 10.2),
+            (5.4, 10.2),
+            (11.0, 12.6),
+            (16.4, 15.4),
+            (17.8, 24.0),
         ],
     );
     if !colonel {
         // Hair to the collar, and the tails of a headband behind it.
         let mane = spline(
             &[
-                (-8.6, -9.0),
-                (-4.0, -16.4),
-                (3.0, -17.0),
-                (8.8, -11.0),
-                (9.6, 0.0),
-                (11.6, 8.6),
-                (5.0, 9.6),
-                (-6.0, 9.6),
-                (-10.6, 8.0),
-                (-9.4, -1.0),
+                (-8.8, -9.0),
+                (-5.0, -16.0),
+                (2.4, -17.6),
+                (8.8, -12.0),
+                (9.8, 0.0),
+                (11.4, 8.8),
+                (6.8, 10.6),
+                (-7.0, 10.6),
+                (-10.8, 8.4),
+                (-9.8, -1.0),
             ],
             4,
         );
-        let tails = segment(p, (8.0, -8.6), (15.4, -4.0)).min(segment(p, (8.0, -8.0), (14.0, 1.0)));
-        if tails < 1.0 {
-            shade = 4;
+        let tails = polygon(p, &[(8.0, -9.6), (17.0, -5.8), (15.6, -3.2), (8.0, -7.4)]).min(
+            polygon(p, &[(8.0, -8.4), (15.4, 1.4), (12.6, 2.2), (8.0, -6.6)]),
+        );
+        if tails < 0.0 {
+            shade = if y < -4.6 + (x - 8.0) * 0.3 { 5 } else { 3 };
         }
         if polygon(p, &mane) < 0.0 {
-            shade = 2;
+            let lock = (x * 1.15 + (y * 0.22).sin() * 1.4).sin();
+            shade = if lock > 0.72 && x < 3.0 { 3 } else { 2 };
         }
     }
     if chest < 0.0 {
-        shade = if p.0 < -2.0 { 3 } else { 2 };
+        shade = if x < -3.0 { 3 } else { 2 };
         if colonel {
-            // A pressed collar and a row of ribbons.
-            let collar =
-                segment(p, (-5.5, 11.0), (0.0, 17.5)).min(segment(p, (5.5, 11.0), (0.0, 17.5)));
-            if collar < 1.1 {
-                shade = 4;
-            }
-            if slab(p, (8.4, 18.6), (3.6, 1.2), 0.0) < 0.0 {
+            // A pressed collar, a dark tie, epaulettes and rows of ribbons.
+            let lapel = segment((x.abs(), y), (5.6, 10.6), (1.6, 19.6));
+            if segment((x.abs(), y), (4.6, 10.4), (0.6, 15.0)) < 1.5 {
                 shade = 5;
             }
-        } else if segment(p, (-12.0, 13.0), (-9.0, 24.0)).min(segment(p, (12.0, 13.0), (9.0, 24.0)))
-            < 1.3
-        {
-            shade = 1;
+            if slab(p, (0.0, 19.0), (0.9 + (y - 13.0).max(0.0) * 0.10, 5.4), 0.2) < 0.0 {
+                shade = 0;
+            }
+            if lapel < 0.5 && y > 12.4 {
+                shade = 1;
+            }
+            if polygon(
+                (x.abs(), y),
+                &[(10.0, 12.6), (15.6, 14.6), (15.0, 16.6), (9.4, 14.6)],
+            ) < 0.0
+            {
+                shade = 4;
+            }
+            for row in 0..2 {
+                for column in 0..3 {
+                    let at = (6.6 + column as f32 * 2.7, 18.4 + row as f32 * 2.1);
+                    if slab(p, at, (1.15, 0.80), 0.0) < 0.0 {
+                        shade = 5 - (row + column) % 3;
+                    }
+                }
+            }
+        } else {
+            // A close suit: seams over the muscle, a harness and a high collar.
+            let seam = segment((x.abs(), y), (4.0, 12.4), (11.0, 16.4)).min(segment(
+                (x.abs(), y),
+                (11.0, 16.4),
+                (11.6, 24.0),
+            ));
+            if seam < 0.45 {
+                shade = if x < 0.0 { 4 } else { 3 };
+            }
+            if segment((x.abs(), y), (8.6, 11.6), (6.2, 24.0)) < 1.35 {
+                shade = 1;
+            }
+            if segment((x.abs(), y), (8.0, 18.4), (6.0, 18.4)) < 0.9 {
+                shade = 4;
+            }
         }
     }
-    let neck = slab(p, (0.0, 8.6), (4.2, 4.6), 0.0);
+    let neck = slab(p, (0.0, 8.8), (4.4, 4.0), 0.0);
     if neck < 0.0 {
-        shade = 2;
+        shade = if x < -2.2 { 3 } else { 1 };
+    }
+    if !colonel && slab(p, (0.0, 11.4), (5.4, 1.5), 0.4) < 0.0 {
+        shade = if y < 10.9 { 4 } else { 2 };
+    }
+    // Ears.
+    let ear = ((x.abs() - 8.3) / 1.5).hypot((y + 2.4) / 2.7);
+    if ear < 1.0 {
+        shade = if ear < 0.5 || x > 0.0 { 2 } else { 4 };
     }
     let jaw = spline(
         &[
-            (-7.4, -10.0),
+            (-7.6, -10.0),
             (0.0, -13.6),
-            (7.4, -10.0),
-            (7.8, -2.0),
-            (6.4, 4.4),
-            (2.6, 8.4),
-            (-2.6, 8.4),
-            (-6.4, 4.4),
-            (-7.8, -2.0),
+            (7.6, -10.0),
+            (8.0, -2.0),
+            (7.0, 4.0),
+            (3.0, 8.9),
+            (-3.0, 8.9),
+            (-7.0, 4.0),
+            (-8.0, -2.0),
         ],
         4,
     );
-    if polygon(p, &jaw) < 0.0 {
-        // Lit from the left. The far side of the nose and cheek fall away.
-        let turn = 1.6 + (p.1 * 0.33).sin() * 1.3;
-        shade = if p.0 < turn { 4 } else { 3 };
-        if p.0 > 5.0 && p.1 > -4.0 {
-            shade = 2;
-        }
-        if (p.0.abs() - 3.7).abs() < 2.1 && (p.1 + 3.5).abs() < 0.75 {
-            shade = 1;
-        }
-        if segment((p.0.abs(), p.1), (1.5, -5.0), (6.0, -5.9)) < 0.6 {
-            shade = 1;
-        }
-        if segment(p, (1.0, -2.6), (1.5, 1.0)) < 0.45 {
-            shade = 2;
-        }
-        // Stubble, or a good moustache.
+    let face = polygon(p, &jaw);
+    if face < 0.0 {
+        let turn = 1.8 + (y * 0.33).sin() * 1.1;
+        shade = features(p, face, turn);
         if colonel {
-            if segment((p.0.abs(), p.1), (0.4, 2.3), (4.2, 3.5)) < 1.0 {
+            // Years of worry, and a good moustache.
+            if segment((x.abs(), y), (2.6, 2.0), (4.5, 4.9)) < 0.40 {
+                shade = 2;
+            }
+            if segment(p, (-4.2, -7.6), (4.4, -7.8)) < 0.36 {
+                shade = 3;
+            }
+            if polygon(
+                (x.abs(), y),
+                &[
+                    (0.0, 2.3),
+                    (2.6, 2.5),
+                    (5.0, 4.4),
+                    (4.3, 5.1),
+                    (2.2, 4.2),
+                    (0.0, 4.0),
+                ],
+            ) < 0.0
+            {
                 shade = 5;
+            }
+            if segment(p, (-2.2, 5.1), (2.2, 5.1)) < 0.45 {
+                shade = 1;
             }
         } else {
             // A day's growth along the jaw, and a mouth set in it.
-            let beard = p.1 > 1.9 + p.0.abs() * -0.10;
+            let beard = y > 2.4 && (x.abs() > 3.4 || y > 5.4 || y < 3.5);
             if beard {
-                shade = if p.0 < turn { 3 } else { 2 };
+                shade = if x < turn - 2.0 { 3 } else { 2 };
             }
-            if segment(p, (-2.5, 4.3), (2.5, 4.1)) < 0.5 {
+            if segment(p, (-2.7, 4.4), (2.7, 4.2)) < 0.48 {
+                shade = 1;
+            }
+            if segment(p, (-1.3, 6.0), (1.5, 6.0)) < 0.36 {
                 shade = 1;
             }
         }
     }
     if colonel {
+        // Short grey hair under a beret pulled down to one side.
+        if (x.abs() - 7.9).abs() < 0.9 && y > -9.0 && y < -4.2 {
+            shade = if x < 0.0 { 5 } else { 3 };
+        }
         let beret = spline(
             &[
-                (-9.0, -8.6),
-                (-9.6, -12.4),
-                (-3.0, -16.6),
-                (6.0, -16.4),
-                (12.8, -12.0),
-                (12.4, -8.0),
-                (7.6, -8.8),
+                (-9.2, -8.8),
+                (-9.8, -13.0),
+                (-3.0, -17.4),
+                (6.0, -17.2),
+                (13.8, -12.6),
+                (14.6, -7.6),
+                (11.0, -6.8),
+                (8.0, -8.8),
             ],
             4,
         );
         if polygon(p, &beret) < 0.0 {
-            shade = if p.1 > -10.4 && p.0 < 8.0 {
+            let fold = segment(p, (1.0, -15.8), (11.6, -10.0)) < 0.5;
+            shade = if fold || y > -10.3 && x < 8.0 {
                 1
-            } else if p.0 < 0.0 {
+            } else if x < -1.0 {
                 3
             } else {
                 2
             };
         }
-        if disc(p, (-4.6, -12.6), 1.5) < 0.0 {
-            shade = 5;
+        // Its badge, a small shield.
+        let badge = polygon(
+            p,
+            &[
+                (-7.0, -14.8),
+                (-3.0, -14.8),
+                (-3.2, -12.0),
+                (-5.0, -10.4),
+                (-6.8, -12.0),
+            ],
+        );
+        if badge < 0.0 {
+            shade = if disc(p, (-5.0, -13.2), 0.8) < 0.0 {
+                1
+            } else {
+                5
+            };
         }
     } else {
-        if p.1 < -9.0 && shade > 2 && p.0 < 9.0 {
+        if y < -9.0 && face < 0.0 {
             shade = 2;
         }
-        if slab(p, (0.0, -8.4), (8.0, 1.7), 0.4) < 0.0 {
-            shade = 5;
+        // The headband, creased where it is pulled tight.
+        if slab(p, (0.0, -8.5), (8.3, 1.75), 0.4) < 0.0 {
+            let crease = segment(p, (3.4, -9.4), (8.0, -8.4)) < 0.36;
+            shade = if crease {
+                2
+            } else if x > 3.4 {
+                4
+            } else {
+                5
+            };
         }
-        for (x, tall) in [(-6.0, 4.0), (-2.6, 5.4), (1.4, 5.0), (5.0, 3.6)] {
-            if polygon(
+        for (at, tall, lean) in [
+            (-6.6, 3.6, -1.4),
+            (-3.4, 5.6, -0.8),
+            (0.4, 6.2, 0.4),
+            (3.9, 5.2, 1.0),
+            (6.6, 3.4, 1.6),
+        ] {
+            let spike = polygon(
                 p,
-                &[(x - 2.6, -9.6), (x + 0.8, -10.0 - tall), (x + 2.8, -9.6)],
-            ) < 0.0
-            {
-                shade = if p.0 < x + 0.2 { 3 } else { 2 };
+                &[
+                    (at - 2.5, -10.1),
+                    (at - 1.2 + lean, -11.2 - tall),
+                    (at + 2.5, -10.1),
+                    (at + 0.3, -9.2),
+                ],
+            );
+            if spike < 0.0 {
+                shade = if x < at - 0.3 { 3 } else { 2 };
             }
         }
     }
@@ -230,6 +369,11 @@ fn screen(p: Point, mood: usize) -> Rgb {
     }
     if slab(p, (0.0, 0.0), (21.0, 7.6), 0.6) < 0.0 {
         shade = 0;
+    }
+    // Keys to step through the channels.
+    let key = polygon((p.0.abs(), p.1), &[(11.4, 9.6), (11.4, 13.0), (15.4, 11.3)]);
+    if key < 0.0 {
+        shade = 4;
     }
     // A rule under everything for the voice trace to run along.
     if (p.1 - 20.0).abs() < 0.35 && p.0.abs() < 69.0 {
@@ -372,7 +516,7 @@ impl Piece for Codec {
         );
         let talking = usize::from((t / 5.2) as i32 % 2 == 1);
         for (i, held) in self.wave.iter_mut().enumerate() {
-            let heard = ctx.audio.bands[i + 2]
+            let heard = ctx.audio.bands[i * 2 + 2]
                 .max(self.level * (0.5 + 0.5 * (t * 9.0 + i as f32 * 1.7).sin()));
             *held = ease(*held, heard, 14.0, ctx.dt);
         }
@@ -383,6 +527,18 @@ impl Piece for Codec {
             let area = (mouth.0 - 5.0, mouth.1 - 4.0, mouth.0 + 5.0, mouth.1 + 4.0);
             let gap = |p: Point| ((p.0 - mouth.0) / 2.3).hypot((p.1 - mouth.1) / open) - 1.0;
             stamp(f, &view, area, gap, |_| tone(mood, 0.10));
+        }
+        // They blink, each in their own time.
+        for (who, x) in FRAMES.into_iter().enumerate() {
+            let beat = (t * (0.23 + who as f32 * 0.04) + who as f32 * 0.37).fract();
+            if beat < 0.03 {
+                for side in [-3.9, 3.9] {
+                    let lid = |p: Point| slab(p, (x + side, LINE - 3.0), (2.0, 1.0), 0.3);
+                    let area = (x + side - 3.0, LINE - 5.0, x + side + 3.0, LINE - 1.0);
+                    let light = if side < 0.0 { 1.0 } else { 0.62 };
+                    stamp(f, &view, area, lid, |_| tone(mood, light));
+                }
+            }
         }
         if signal < 0.9 {
             self.portrait_static(f, &view, 1.0 - signal, mood, t);
@@ -426,6 +582,11 @@ impl Piece for Codec {
             stamp(f, &view, (-22.0, -7.0, 22.0, 7.0), face, |_| {
                 tone(mood + 2, 0.35)
             });
+        }
+
+        if view.unit > 0.8 {
+            let (x, y) = (view.col(0.0) as i32 - 1, view.row(11.3) as i32);
+            f.caption(x, y, "PTT", 3, tone(mood, 0.9), ctx.config.ascii);
         }
 
         // The trace. It is never quite flat while the line is open.
