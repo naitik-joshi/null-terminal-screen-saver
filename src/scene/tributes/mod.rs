@@ -1,6 +1,6 @@
 //! Ten pieces for records and games worth loving. Each has its own palette and
 //! one picture painted ahead of time, with a few living parts on top. They are
-//! original drawings: no logos, no cover scans, no portraits and no lyrics.
+//! original drawings: no logos, no cover art, no lyrics and no real faces.
 
 mod codec;
 mod curtain;
@@ -78,7 +78,7 @@ impl Exhibit {
             Self::Record(Record::Vinyl) => (Layout::BottomRight, Layout::BottomLeft),
             Self::Record(Record::Curtain) => (Layout::BottomRight, Layout::BottomLeft),
             Self::World(World::Liberty | World::Trigger) => (Layout::TopLeft, Layout::BottomLeft),
-            Self::World(World::Codec) => (Layout::BottomRight, Layout::BottomLeft),
+            Self::World(World::Codec | World::Fog) => (Layout::BottomRight, Layout::BottomLeft),
             _ => (Layout::TopRight, Layout::BottomLeft),
         }
     }
