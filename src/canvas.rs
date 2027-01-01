@@ -430,14 +430,23 @@ impl Picture {
 
     /// Mark the parts of the picture that stand in front of something live.
     pub fn front(&mut self, view: &View, inside: impl Fn(Point) -> bool) {
-        self.front = (0..view.w * view.h)
+        self.front = Self::mark(view, inside);
+    }
+
+    /// The same for a picture with more than one layer that lives.
+    pub fn mark(view: &View, inside: impl Fn(Point) -> bool) -> Vec<i32> {
+        (0..view.w * view.h)
             .filter(|i| inside(view.cell((i % view.w, i / view.w))))
-            .collect();
+            .collect()
     }
 
     /// Put those parts back after drawing behind them.
     pub fn cover(&self, f: &mut Frame) {
-        for &i in &self.front {
+        self.restore(f, &self.front);
+    }
+
+    pub fn restore(&self, f: &mut Frame, cells: &[i32]) {
+        for &i in cells {
             f.set(i % f.w, i / f.w, self.cells[i as usize]);
         }
     }
@@ -505,6 +514,35 @@ impl Stencil {
     pub fn lay(&self, f: &mut Frame, view: &View, ink: impl Fn(Point) -> Ink) {
         for &(x, y, inside) in &self.0 {
             press(f, x, y, inside, ink(view.cell((x, y))));
+        }
+    }
+}
+
+/// A shape with its colours, for slow things that are worked out a few times a
+/// second and laid down in every frame.
+#[derive(Default)]
+pub struct Decal(Vec<(i32, i32, u32, Ink)>);
+
+impl Decal {
+    pub fn add(
+        &mut self,
+        view: &View,
+        area: (f32, f32, f32, f32),
+        distance: impl Fn(Point) -> f32,
+        ink: impl Fn(Point) -> Ink,
+    ) {
+        trace(view, area, distance, |x, y, inside| {
+            self.0.push((x, y, inside, ink(view.cell((x, y)))));
+        });
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn lay(&self, f: &mut Frame) {
+        for &(x, y, inside, ink) in &self.0 {
+            press(f, x, y, inside, ink);
         }
     }
 }
