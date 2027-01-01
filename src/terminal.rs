@@ -1072,6 +1072,7 @@ impl Renderer {
             settle(wanted, prev, colors, &mut target);
             if colors.painted() {
                 seal(&mut target, colors);
+                carry(&mut target);
             }
             let next = target.as_slice();
             let mut first = w;
@@ -1286,7 +1287,7 @@ fn seal(row: &mut [Cell], colors: &Colors) {
     let plain = |ink: Ink| if ink == VOID || ink == void { INK } else { ink };
     // The backdrop can be a foreground too, under its own name.
     let front = |ink: Ink| if plain(ink) == INK { void } else { ink };
-    for cell in row {
+    for cell in row.iter_mut() {
         let (ink, paper) = (plain(cell.ink), plain(cell.paper));
         let swapped = |glyph: char| Cell {
             glyph,
@@ -1318,6 +1319,25 @@ fn seal(row: &mut [Cell], colors: &Colors) {
                 ..*cell
             },
         };
+    }
+}
+
+/// A flat cell has no use for a text colour, so it may as well carry the one its
+/// right neighbour needs: terminals then draw both as one run of text.
+fn carry(row: &mut [Cell]) {
+    let mut ahead = (INK, INK);
+    for cell in row.iter_mut().rev() {
+        match cell.flat() {
+            Some(paper) if ahead.0 != INK && paper == ahead.1 => {
+                *cell = Cell {
+                    glyph: ' ',
+                    ink: ahead.0,
+                    paper,
+                };
+            }
+            Some(_) => ahead = (INK, INK),
+            None => ahead = (cell.ink, cell.paper),
+        }
     }
 }
 
@@ -1390,6 +1410,11 @@ mod tests {
         let mut renderer = Renderer::new(35, 15);
         renderer.sync = false;
         let colors = palette(Palette::Amber, ColorMode::Basic);
+        renderer.encode(&frame, &colors);
+        renderer.bytes.clear();
+        // Only the two letters change, so the space between them is skipped.
+        frame.put(1, 11, 'c', ink);
+        frame.put(18, 11, 'd', ink);
         renderer.encode(&frame, &colors);
         assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
     }
@@ -1670,7 +1695,7 @@ mod tests {
                 };
                 assert_eq!(after.quarters().unwrap().map(plain), look, "{before:?}");
                 if look == [look[0]; 4] {
-                    assert_eq!(after, Cell::solid(look[0]), "{before:?}");
+                    assert_eq!(after.flat(), Some(look[0]), "{before:?}");
                 } else if look[0] == look[1] {
                     assert_eq!(after.paper, look[0], "{before:?} shows its ink's paper");
                 } else {
