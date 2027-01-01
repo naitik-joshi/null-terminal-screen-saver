@@ -1,6 +1,6 @@
 # System audio
 
-NULL runs CAVA as an optional local subprocess. It supplies its own temporary configuration and sets CAVA's configuration home to that same private directory so CAVA's generated themes and shaders stay there. The pipe carries 32 mono frequency bands at 30 updates per second. Each ASCII frame contains integers from 0 to 1000, separated by semicolons and terminated by a newline. NULL smooths the bands, estimates transients from bass energy, and fades between silence and playback. Spectrum labels its independent ambient animation when playback is unavailable.
+NULL runs CAVA as an optional local subprocess. It supplies its own temporary configuration and sets CAVA's configuration home to that same private directory so CAVA's generated themes and shaders stay there. The pipe carries 64 mono frequency bands at 30 updates per second. Each ASCII frame contains integers from 0 to 1000, separated by semicolons and terminated by a newline. NULL smooths the bands, estimates transients from bass energy, and fades between silence and playback. Spectrum labels its independent ambient animation when playback is unavailable.
 
 | Platform | Capture method | Setup |
 | --- | --- | --- |
