@@ -2,6 +2,7 @@
 //! one picture painted ahead of time, with a few living parts on top. They are
 //! original drawings: no logos, no cover scans, no portraits and no lyrics.
 
+mod codec;
 mod curtain;
 mod late_show;
 mod leviathan;
@@ -47,6 +48,7 @@ impl Exhibit {
             Self::Record(Record::Curtain) => curtain::scheme(),
             Self::World(World::Leviathan) => leviathan::scheme(),
             Self::World(World::Liberty) => liberty::scheme(),
+            Self::World(World::Codec) => codec::scheme(),
             _ => prism::scheme(),
         }
     }
@@ -61,6 +63,7 @@ impl Exhibit {
             Self::Record(Record::Curtain) => Box::new(curtain::Curtain::new(&scheme)),
             Self::World(World::Leviathan) => Box::new(leviathan::Leviathan::new(&scheme)),
             Self::World(World::Liberty) => Box::new(liberty::Liberty::new(&scheme)),
+            Self::World(World::Codec) => Box::new(codec::Codec::new(&scheme)),
             _ => Box::new(prism::Prism::new(&scheme)),
         }
     }
