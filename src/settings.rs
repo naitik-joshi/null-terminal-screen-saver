@@ -176,7 +176,7 @@ impl Field {
             Self::DateStyle => "Date format",
             Self::InformationLayout => "Information placement",
             Self::Weather => "Show weather",
-            Self::WeatherLocation => "Weather city or lat,lon",
+            Self::WeatherLocation => "Weather place",
             Self::WeatherUnit => "Temperature unit",
             Self::Battery => "Show battery",
             Self::ShowFps => "Show FPS",
