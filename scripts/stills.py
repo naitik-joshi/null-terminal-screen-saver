@@ -23,7 +23,9 @@ LEFT = " ▏▎▍▌▋▊▉█"
 FONT = "/System/Library/Fonts/Menlo.ttc"
 
 
-def picture(path, cw, ch):
+def picture(path, cw, ch, gap):
+    """Draw what the terminal shows. Terminal.app rounds rows up, which leaves
+    block glyphs a pixel short at the top, and `gap` is that pixel."""
     data = path.read_bytes()
     w, h = struct.unpack_from("<HH", data)
     cells = np.frombuffer(data, dtype=np.dtype([("glyph", "<u4"), ("ink", "u1", 3), ("paper", "u1", 3)]),
@@ -44,11 +46,12 @@ def picture(path, cw, ch):
                 for bit in range(4):
                     if mask >> bit & 1:
                         qx, qy = left + (bit & 1) * (cw // 2), top + (bit >> 1) * (ch // 2)
-                        draw.rectangle((qx, qy, qx + cw // 2 - 1, qy + ch // 2 - 1), fill=ink)
+                        short = gap if bit < 2 else 0
+                        draw.rectangle((qx, qy + short, qx + cw // 2 - 1, qy + ch // 2 - 1), fill=ink)
             elif glyph in LOWER:
                 draw.rectangle((left, top + ch - ch * LOWER.index(glyph) // 8, left + cw - 1, top + ch - 1), fill=ink)
             elif glyph in LEFT:
-                draw.rectangle((left, top, left + cw * LEFT.index(glyph) // 8 - 1, top + ch - 1), fill=ink)
+                draw.rectangle((left, top + gap, left + cw * LEFT.index(glyph) // 8 - 1, top + ch - 1), fill=ink)
             elif 0x2800 <= ord(glyph) <= 0x28FF:
                 for bit, (dx, dy) in enumerate(((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3))):
                     if (ord(glyph) - 0x2800) >> bit & 1:
@@ -65,6 +68,7 @@ def main():
     parser.add_argument("case", nargs="+")
     parser.add_argument("--columns", type=int, default=2)
     parser.add_argument("--cell", type=int, default=8, help="cell width in pixels; cells are twice as tall")
+    parser.add_argument("--gap", type=int, default=1, help="pixels that block glyphs fall short by")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="null-lab-") as folder:
         env = dict(os.environ, NULL_LAB_OUT=folder, NULL_LAB_CASES="\n".join(args.case),
@@ -79,7 +83,7 @@ def main():
             print("colour runs in each row:", rows.read_text())
         names = [case.split("|")[0].strip() for case in args.case]
         found = [path for name in names for path in sorted(Path(folder).glob(f"{name}-*.cells"))]
-        tiles = [picture(path, args.cell, args.cell * 2) for path in found]
+        tiles = [picture(path, args.cell, args.cell * 2, args.gap) for path in found]
     columns = min(args.columns, len(tiles))
     rows = [tiles[i:i + columns] for i in range(0, len(tiles), columns)]
     gap = 10

@@ -86,7 +86,7 @@ impl Case {
         let mut info = Information::new(start, None);
         info.update(start, &self.config, false);
         let end = self.stills.iter().copied().fold(0.5, f32::max);
-        let frames = (end * FPS as f32) as usize + 1;
+        let frames = (end * FPS as f32).ceil() as usize + 1;
         let mut totals = [0; 4];
         let (mut drawn, mut counted, mut thinking, mut slowest) = (0, 0, 0.0, 0.0_f64);
         let mut due = self.stills.iter().copied().enumerate().peekable();
@@ -145,7 +145,7 @@ impl Case {
                 bytes.extend(h.to_le_bytes());
                 for y in 0..i32::from(h) {
                     for x in 0..i32::from(w) {
-                        let cell = frame.cell(x, y).unwrap();
+                        let cell = renderer.sent(x, y, &colors).unwrap();
                         bytes.extend(u32::from(cell.glyph).to_le_bytes());
                         for slot in [cell.ink, cell.paper] {
                             let slot = if slot == VOID { INK } else { slot };
