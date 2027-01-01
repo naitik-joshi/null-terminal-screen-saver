@@ -134,7 +134,10 @@ mod tests {
     #[test]
     fn audio_changes_the_output_of_each_scene() {
         let active = Signal {
-            bands: std::array::from_fn(|index| ((31 - index) as f32 / 31.0).powi(2)),
+            bands: std::array::from_fn(|index| {
+                let last = crate::audio::BANDS - 1;
+                ((last - index) as f32 / last as f32).powi(2)
+            }),
             presence: 1.0,
             bass: 0.70,
             mids: 0.38,

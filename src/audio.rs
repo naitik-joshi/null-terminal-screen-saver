@@ -13,10 +13,37 @@ use std::{
 
 use crate::config::{AudioInput, Config};
 
-pub const BANDS: usize = 32;
+pub const BANDS: usize = 64;
+/// Where the bass ends and the treble begins.
+const LOW: usize = BANDS / 4;
+const HIGH: usize = BANDS * 21 / 32;
 const ANALYSIS_FPS: f32 = 30.0;
 const RAW_MAX: u16 = 1000;
 const FRAME_LIMIT: usize = BANDS * 5 + 8;
+
+/// One value for each band, all zero to begin with.
+#[derive(Clone, Copy)]
+pub struct Levels([f32; BANDS]);
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self([0.0; BANDS])
+    }
+}
+
+impl std::ops::Deref for Levels {
+    type Target = [f32; BANDS];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Levels {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Signal {
@@ -46,7 +73,7 @@ impl Default for Signal {
 #[derive(Default)]
 struct Analysis {
     signal: Signal,
-    peaks: [f32; BANDS],
+    peaks: Levels,
     fast: f32,
     slow: f32,
     loud: u16,
@@ -76,7 +103,13 @@ impl Analysis {
             self.live = false;
         }
 
-        for ((band, peak), sample) in self.signal.bands.iter_mut().zip(&mut self.peaks).zip(raw) {
+        for ((band, peak), sample) in self
+            .signal
+            .bands
+            .iter_mut()
+            .zip(self.peaks.iter_mut())
+            .zip(raw)
+        {
             *peak = (*peak * 0.994).max(sample).max(0.035);
             let target = if self.live && sample > 0.002 {
                 (sample / *peak).sqrt()
@@ -86,12 +119,13 @@ impl Analysis {
             *band = approach(*band, target, 0.46, 0.19);
         }
         let mean = |bands: &[f32]| bands.iter().sum::<f32>() / bands.len() as f32;
-        self.signal.bass = mean(&self.signal.bands[..8]);
-        self.signal.mids = mean(&self.signal.bands[8..21]);
-        self.signal.treble = mean(&self.signal.bands[21..]);
+        self.signal.bass = mean(&self.signal.bands[..LOW]);
+        self.signal.mids = mean(&self.signal.bands[LOW..HIGH]);
+        self.signal.treble = mean(&self.signal.bands[HIGH..]);
         self.signal.energy = mean(&self.signal.bands);
         let impulse =
-            (mean(&raw[..8]) * 0.62 + mean(&raw[8..21]) * 0.29 + mean(&raw[21..]) * 0.09).sqrt();
+            (mean(&raw[..LOW]) * 0.62 + mean(&raw[LOW..HIGH]) * 0.29 + mean(&raw[HIGH..]) * 0.09)
+                .sqrt();
         self.fast = approach(self.fast, impulse, 0.62, 0.32);
         self.slow = approach(self.slow, impulse, 0.072, 0.055);
         let transient = ((self.fast - self.slow) * 3.9 - 0.028).clamp(0.0, 1.0);
@@ -548,40 +582,62 @@ struct Link {
     stop: AtomicBool,
 }
 
-/// An offline control signal. The envelopes share a beat clock and each
-/// phrase changes the pitch and emphasis of the swept frequency peaks.
+/// A song nobody wrote: kick, snare, hats, a bassline, chords and an arpeggio,
+/// placed on the same scale as the real bands. It is what the scenes play to
+/// when there is nothing to hear, so it has to look like music.
 pub(crate) fn simulated_signal(time: f32, seed: f32) -> Signal {
     use std::f32::consts::TAU;
+    /// Roots of the bassline, one for each bar, as places along the bands.
+    const ROOTS: [f32; 4] = [0.085, 0.115, 0.070, 0.100];
+    /// Steps of the arpeggio above its root.
+    const STEPS: [f32; 8] = [0.0, 0.055, 0.095, 0.055, 0.135, 0.095, 0.055, 0.175];
 
     let beat = time * 1.92;
-    let clock = beat.fract();
-    let kick = (-clock * 8.0).exp() * (clock * 86.0).min(1.0) * (1.0 - clock);
-    let backbeat = if !(beat as u32).is_multiple_of(2) {
-        1.0
-    } else {
-        0.34
+    // A struck note: a short attack and a tail that is silent by the next one.
+    let strike = |phase: f32, tail: f32| {
+        (phase * 60.0).min(1.0) * (-phase * tail).exp() * (1.0 - phase).max(0.0)
     };
+    let kick = strike(beat.fract(), 7.0);
+    let snare = if (beat as u32).is_multiple_of(2) {
+        0.0
+    } else {
+        strike(beat.fract(), 9.0)
+    };
+    let hat = strike((beat * 2.0).fract(), 9.5);
     let lift = (beat / 16.0 * TAU + seed).sin() * 0.5 + 0.5;
-    let hat_time = (beat * 2.0).fract();
-    let hat = (-hat_time * 9.5).exp() * (hat_time * 100.0).min(1.0) * (1.0 - hat_time);
-    let lead = 0.47 + (beat * TAU / 8.0 + seed).sin() * 0.15;
-    let harmony = 0.66 + (beat * TAU / 13.0 - seed).cos() * 0.14;
+    let root = ROOTS[(beat / 4.0) as usize % ROOTS.len()];
+    let bass = strike((beat * 2.0 + 0.5).fract(), 2.6);
+    let half = beat * 2.0;
+    let pluck = strike(half.fract(), 4.0);
+    let held = strike((half.fract() + 1.0) * 0.5, 2.0);
+    let note = |step: usize| 0.38 + root + STEPS[step % STEPS.len()];
+    let (now, before) = (note(half as usize), note(half as usize + STEPS.len() - 1));
+    let swell = 0.55 + 0.45 * (beat * TAU / 8.0).sin();
     let bands = std::array::from_fn(|i| {
         let x = i as f32 / (BANDS - 1) as f32;
-        let low =
-            (1.0 - (x - 0.09).abs() * 3.9).max(0.0).powi(2) * (0.24 + kick * (0.58 + lift * 0.18));
-        let mid = (1.0 - (x - lead).abs() * 4.1).max(0.0).powi(2)
-            * (0.23 + backbeat * kick * 0.39 + lift * 0.17);
-        let high = (1.0 - (x - harmony).abs() * 3.6).max(0.0).powi(2) * (0.13 + hat * 0.44);
-        (0.014 + low + mid + high + x * hat * 0.17).min(1.0)
+        let peak = |at: f32, width: f32| (-((x - at) / width).powi(2)).exp();
+        let grain = (crate::scene::hash(i as u32 * 131 + (beat * 8.0) as u32) & 255) as f32 / 255.0;
+        let low = peak(0.02, 0.075) * (0.10 + kick * 0.86)
+            + peak(root, 0.020) * (0.16 + bass * 0.62)
+            + peak(root * 2.0, 0.018) * bass * 0.34;
+        let chord = [0.0, 0.07, 0.12, 0.19]
+            .iter()
+            .map(|up| peak(0.24 + root + up, 0.013))
+            .sum::<f32>()
+            * (0.16 + swell * 0.30);
+        let lead = (peak(now, 0.014) + peak(now + 0.14, 0.012) * 0.5) * pluck * (0.50 + lift * 0.3)
+            + peak(before, 0.016) * held * 0.30;
+        let noise = crate::canvas::smooth(0.30, 0.55, x) * snare * (0.20 + grain * 0.34)
+            + crate::canvas::smooth(0.66, 0.90, x) * hat * (0.14 + grain * 0.36);
+        (0.012 + low + chord + lead + noise).min(1.0)
     });
     let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
     Signal {
-        bass: mean(&bands[..8]),
-        mids: mean(&bands[8..21]),
-        treble: mean(&bands[21..]),
-        energy: mean(&bands),
-        beat: (kick * (0.86 + lift * 0.14) + hat * backbeat * 0.18).min(1.0),
+        bass: (mean(&bands[..LOW]) * 1.8).min(1.0),
+        mids: (mean(&bands[LOW..HIGH]) * 1.8).min(1.0),
+        treble: (mean(&bands[HIGH..]) * 1.8).min(1.0),
+        energy: (mean(&bands) * 1.7).min(1.0),
+        beat: (kick * (0.86 + lift * 0.14) + snare * 0.30 + hat * 0.06).min(1.0),
         presence: 1.0,
         bands,
     }
@@ -989,12 +1045,12 @@ mod tests {
     fn quiet_and_midrange_audio_are_detected() {
         let mut analysis = Analysis::default();
         let mut raw = [0.0; BANDS];
-        raw[9] = 0.008;
+        raw[LOW + 2] = 0.008;
         for _ in 0..6 {
             analysis.update(raw);
         }
         assert!(analysis.signal.presence > 0.25);
-        raw[8..21].fill(0.19);
+        raw[LOW..HIGH].fill(0.19);
         let pulse = analysis.update(raw);
         assert_eq!(pulse.bass, 0.0);
         assert!(pulse.beat > 0.1);
