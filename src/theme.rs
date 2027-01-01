@@ -644,7 +644,10 @@ impl Colors {
                         // Faint stars and haze must not vanish into the backdrop.
                         let empty = |slot| slot == usize::from(INK) || slot == usize::from(VOID);
                         let limit = if empty(a) || empty(b) { 9 } else { 19 };
-                        (distance < limit * limit, distance < 64 * 64)
+                        (
+                            distance < limit * limit && !tinted(rgb[a], rgb[b]),
+                            distance < 64 * 64,
+                        )
                     }
                     _ => (keys[a] == keys[b], keys[a] == keys[b]),
                 };
@@ -697,6 +700,18 @@ impl Colors {
     pub fn foreground(&self, key: Ink) -> &[u8] {
         &self.foreground[usize::from(key)]
     }
+}
+
+/// Whether two colours differ in tint and not only in light. In a dark room even
+/// a small shift from grey to green shows once it covers an area.
+fn tinted(a: Rgb, b: Rgb) -> bool {
+    let (dr, dg, db) = (
+        i32::from(a.0) - i32::from(b.0),
+        i32::from(a.1) - i32::from(b.1),
+        i32::from(a.2) - i32::from(b.2),
+    );
+    let light = (i32::from(a.0) + i32::from(a.1) + i32::from(a.2)) / 3;
+    (dr - dg).abs().max((db - dg).abs()) > 5 + light / 12
 }
 
 /// Squared RGB distance, weighted for how the eye sees each channel. One step
