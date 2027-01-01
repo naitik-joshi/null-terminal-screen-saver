@@ -123,7 +123,7 @@ impl Case {
             let begun = Instant::now();
             frame.clear();
             scenes.draw(&mut frame, &context);
-            title.draw(&mut frame, self.config.scene, &self.config, time, audio);
+            title.draw(&mut frame, &context);
             info.draw(&mut frame, &self.config, start);
             let spent = begun.elapsed().as_secs_f64() * 1e3;
             let cost = renderer.probe(&frame, &colors);
@@ -158,17 +158,37 @@ impl Case {
             }
         }
         let per = |value: usize| value as f64 / counted.max(1) as f64;
-        let [bytes, rows, flat, glyphs] = totals;
-        // Terminal.app at 60 fps, fitted to measured repaints of known content.
-        let estimate = per(flat) * 0.25 + per(glyphs) * 0.70;
+        let [bytes, rows, runs, painted] = totals;
+        // Work for Terminal.app, fitted to measured repaints of known content.
+        let work = per(drawn) * 107.0 + per(runs) * 0.45 + per(painted) * 1.92;
+        // The system moves heavier loads to cores that need far more power.
+        let known = [
+            (0.0, 2.0),
+            (107.0, 12.0),
+            (900.0, 55.0),
+            (1_700.0, 100.0),
+            (2_100.0, 165.0),
+            (2_600.0, 250.0),
+            (3_100.0, 450.0),
+            (4_200.0, 1_000.0),
+            (9_400.0, 2_400.0),
+        ];
+        let next = known
+            .iter()
+            .position(|(at, _)| *at > work)
+            .unwrap_or(8)
+            .max(1);
+        let ((a, low), (b, high)) = (known[next - 1], known[next]);
+        let estimate = low + (high - low) * (work - a) / (b - a);
         format!(
-            "{:24} {:5.1} draws/s {:6.1} KiB/s  rows {:4.1}  flat {:5.0}  glyph {:5.0}  ~{:5.0} mW  {:5.2} ms (max {:5.2})",
+            "{:20} {:4.1} draws/s {:6.1} KiB/s  span {:4.1}  runs {:5.0}  painted {:5.0}  {:5.0} M/s ~{:5.0} mW  {:5.2} ms (max {:5.2})",
             self.name,
             per(drawn) * FPS as f64,
             per(bytes) * FPS as f64 / 1024.0,
             per(rows),
-            per(flat),
-            per(glyphs),
+            per(runs),
+            per(painted),
+            work,
             estimate,
             thinking / counted.max(1) as f64,
             slowest,

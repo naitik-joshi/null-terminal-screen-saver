@@ -344,8 +344,7 @@ impl<'a> App<'a> {
         };
         self.frame.clear();
         self.scenes.draw(&mut self.frame, &context);
-        self.typography
-            .draw(&mut self.frame, view.scene, view, self.time, audio);
+        self.typography.draw(&mut self.frame, &context);
         self.frame.dissolve(shown);
 
         self.info.draw(&mut self.frame, &self.config, now);

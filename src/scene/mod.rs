@@ -146,18 +146,16 @@ mod tests {
                     for tick in 0..40 {
                         let time = tick as f32 / 30.0;
                         frame.clear();
-                        scene.draw(
-                            &mut frame,
-                            &SceneFrame {
-                                dt: 1.0 / 30.0,
-                                time,
-                                config: &config,
-                                audio,
-                                mouse: None,
-                                click: None,
-                            },
-                        );
-                        typography.draw(&mut frame, mode, &config, time, audio);
+                        let context = SceneFrame {
+                            dt: 1.0 / 30.0,
+                            time,
+                            config: &config,
+                            audio,
+                            mouse: None,
+                            click: None,
+                        };
+                        scene.draw(&mut frame, &context);
+                        typography.draw(&mut frame, &context);
                     }
                     frame
                 };
@@ -198,18 +196,16 @@ mod tests {
                 frame.resize(w, h);
                 for (i, audio) in [Signal::default(), reactive].into_iter().enumerate() {
                     frame.clear();
-                    scenes.draw(
-                        &mut frame,
-                        &SceneFrame {
-                            dt: 1.0 / 30.0,
-                            time: i as f32 * 0.5,
-                            config: &config,
-                            audio,
-                            mouse: Some((1, 1)),
-                            click: None,
-                        },
-                    );
-                    typography.draw(&mut frame, config.scene, &config, i as f32 * 3.0, audio);
+                    let context = SceneFrame {
+                        dt: 1.0 / 30.0,
+                        time: i as f32 * 0.5,
+                        config: &config,
+                        audio,
+                        mouse: Some((1, 1)),
+                        click: None,
+                    };
+                    scenes.draw(&mut frame, &context);
+                    typography.draw(&mut frame, &context);
                     if w >= 88 {
                         assert!(
                             frame.occupied() > 50,

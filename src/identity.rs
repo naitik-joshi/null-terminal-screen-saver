@@ -1,9 +1,10 @@
 use crate::{
     audio::Signal,
-    config::{Config, Layout, Mode},
-    scene::hash,
-    terminal::Frame,
-    theme::shade,
+    canvas::{compose, ease, fit, lerp, smooth},
+    config::{Layout, Mode},
+    scene::{SceneFrame, hash},
+    terminal::{Cell, Frame},
+    theme::{INK, Ink, hue, shade},
 };
 
 const ATLAS: &[u8] = include_bytes!("identity_atlas.bin");
@@ -31,29 +32,77 @@ impl Glyph {
         }
     }
 
-    fn at(&self, x: usize, y: usize) -> u8 {
-        (self.mask[y * self.width.div_ceil(4) + x / 4] >> (x % 4 * 2)) & 3
+    fn at(&self, x: i32, y: i32) -> f32 {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= MASK_HEIGHT as i32 {
+            return 0.0;
+        }
+        let (x, y) = (x as usize, y as usize);
+        let byte = self.mask[y * self.width.div_ceil(4) + x / 4];
+        f32::from(byte >> (x % 4 * 2) & 3) / 3.0
+    }
+
+    /// First and last rows with anything in them.
+    fn rows(&self) -> Option<(usize, usize)> {
+        let stride = self.width.div_ceil(4);
+        let marked = |&y: &usize| {
+            self.mask[y * stride..(y + 1) * stride]
+                .iter()
+                .any(|&b| b > 0)
+        };
+        Some((
+            (0..MASK_HEIGHT).find(marked)?,
+            (0..MASK_HEIGHT).rev().find(marked)?,
+        ))
+    }
+
+    /// Coverage between the stored pixels, tightened back to a crisp edge.
+    fn sample(&self, x: f32, y: f32) -> f32 {
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+        let (tx, ty) = (x - x.floor(), y - y.floor());
+        let row = |y| lerp(self.at(ix, y), self.at(ix + 1, y), tx);
+        smooth(0.30, 0.70, lerp(row(iy), row(iy + 1), ty))
     }
 }
 
-struct Point {
+/// One character cell of the lettering.
+struct Piece {
     x: i32,
     y: i32,
-    coverage: u8,
+    glyph: char,
+    /// Whether the glyph itself is lit, or the space around it.
+    lit: bool,
     grain: u32,
+    /// Distance from its place in the word, and how fast it is moving.
+    shift: (f32, f32),
+    speed: (f32, f32),
+}
+
+impl Piece {
+    fn cell(&self, ink: Ink) -> Cell {
+        if self.lit {
+            compose(self.glyph, ink, INK)
+        } else {
+            compose(self.glyph, INK, ink)
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Typography {
     text: String,
-    points: Vec<Point>,
+    face: Vec<Piece>,
+    mirror: Vec<Piece>,
     size: (i32, i32),
     width: i32,
     height: i32,
-    appeared: Option<f32>,
-    last_time: f32,
+    depth: i32,
+    present: bool,
+    loose: bool,
+    age: f32,
     last_beat: f32,
     strike: f32,
+    lamp: f32,
 }
 
 impl Typography {
@@ -64,9 +113,11 @@ impl Typography {
         self.text.clear();
         self.text.push_str(text);
         self.size = (w, h);
-        self.points.clear();
+        self.face.clear();
+        self.mirror.clear();
         self.width = 0;
         self.height = 0;
+        self.depth = 0;
 
         if h < 15 || text.is_empty() || !text.bytes().all(|ch| (b' '..=b'~').contains(&ch)) {
             return;
@@ -77,344 +128,332 @@ impl Typography {
             .sum::<usize>()
             - TRACKING;
         let available = (w * 82 / 100).min(w - 6).max(0);
-        let aspect = 1.96;
-        let width_per_row = aspect * source_width as f32 / MASK_HEIGHT as f32;
-        let rows = ((h as f32 * 0.59)
+        // Use the rows this word needs, so that it stands right on the line.
+        let (top, bottom) = text
+            .bytes()
+            .filter_map(|ch| Glyph::get(ch).rows())
+            .fold((MASK_HEIGHT, 0), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        if top >= bottom {
+            return;
+        }
+        let span = (top as f32, (bottom + 1 - top) as f32);
+        let width_per_row = 1.96 * source_width as f32 / span.1;
+        let rows = ((h as f32 * 0.46)
             .min(36.0)
             .min(available as f32 / width_per_row)) as i32;
-        if rows < 8 {
+        if rows < 7 {
             return;
         }
         self.height = rows;
+        self.depth = rows * 2 / 5;
         self.width = (width_per_row * rows as f32).round() as i32;
+        self.face = self.letters(rows, source_width, span, false);
+        self.mirror = self.letters(self.depth, source_width, span, true);
+    }
+
+    fn letters(
+        &self,
+        rows: i32,
+        source_width: usize,
+        span: (f32, f32),
+        mirrored: bool,
+    ) -> Vec<Piece> {
         let scale = self.width as f32 / source_width as f32;
+        let mut pieces = Vec::new();
         let mut start = 0;
-        for ch in text.bytes() {
+        for ch in self.text.bytes() {
             let glyph = Glyph::get(ch);
-            let left = (start as f32 * scale).round() as i32;
-            let right = ((start + glyph.width) as f32 * scale).round() as i32;
-            let columns = (right - left).max(1);
+            let left = (start as f32 * scale).floor() as i32;
+            let right = ((start + glyph.width) as f32 * scale).ceil() as i32;
             for y in 0..rows {
-                for x in 0..columns {
-                    let mut sum = 0;
-                    for sy in [0.24, 0.74] {
-                        let iy = (((y as f32 + sy) * MASK_HEIGHT as f32 / rows as f32) as usize)
-                            .min(MASK_HEIGHT - 1);
-                        for sx in [0.20, 0.53, 0.83] {
-                            let ix = (((x as f32 + sx) * glyph.width as f32 / columns as f32)
-                                as usize)
-                                .min(glyph.width - 1);
-                            sum += glyph.at(ix, iy);
-                        }
-                    }
-                    if sum >= 4 {
-                        self.points.push(Point {
-                            x: left + x,
-                            y,
-                            coverage: sum,
-                            grain: hash(((left + x) * 521 + y * 349) as u32),
-                        });
-                    }
+                for x in left..right {
+                    let samples: [[f32; 1]; 32] = std::array::from_fn(|i| {
+                        let across = x as f32 + (i % 4) as f32 * 0.25 + 0.125;
+                        let down = (y as f32 + (i / 4) as f32 * 0.125 + 0.0625) / rows as f32;
+                        let down = if mirrored { 1.0 - down } else { down };
+                        [glyph.sample(across / scale - start as f32, span.0 + down * span.1)]
+                    });
+                    let (shape, [a], [b]) = fit(&samples);
+                    let (glyph, lit) = match (a >= 0.5, b >= 0.5) {
+                        (true, true) => ('█', true),
+                        (true, false) => (shape, true),
+                        (false, true) if shape != '█' => (shape, false),
+                        _ => continue,
+                    };
+                    pieces.push(Piece {
+                        x,
+                        y,
+                        glyph,
+                        lit,
+                        grain: hash((x * 521 + y * 349) as u32),
+                        shift: (0.0, 0.0),
+                        speed: (0.0, 0.0),
+                    });
                 }
             }
             start += glyph.width + TRACKING;
         }
+        pieces
     }
 
-    pub fn draw(&mut self, f: &mut Frame, mode: Mode, config: &Config, time: f32, audio: Signal) {
-        let id = &config.identity;
-        if mode != Mode::Identity || !id.visible {
-            self.appeared = None;
-            self.strike = 0.0;
-            self.last_beat = 0.0;
+    pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
+        let id = &ctx.config.identity;
+        let title = ctx.config.scene == Mode::Identity;
+        if !title || !id.visible {
+            self.present = false;
         }
         if !id.visible {
             return;
         }
-        let animated = mode == Mode::Identity;
-        if animated {
+        if title {
             self.prepare(&id.text, f.w, f.h);
-            self.appeared.get_or_insert(time);
-            let dt = (time - self.last_time).clamp(0.0, 0.2);
-            self.strike = (self.strike - dt * 2.35).max(0.0);
-            self.last_time = time;
-            if audio.beat > 0.14 && audio.beat > self.last_beat + 0.033 {
-                self.strike = self.strike.max((audio.beat * 1.8 + 0.36).min(1.0));
+            if self.width > 0 {
+                self.stage(f, ctx);
+                return;
             }
-            self.last_beat = audio.beat;
         }
-        let large = animated && self.width > 0;
-        let title_h = if large { self.height } else { 1 };
-        let margin = i32::from(f.w >= 12) * 2;
-        let available = f.w - margin * 2;
-        let show_meta = f.h >= 6;
+        label(f, ctx);
+    }
+
+    /// The full-size title, standing on a line of light over dark water.
+    fn stage(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
+        let id = &ctx.config.identity;
         let lines = [
-            (id.subtitle.as_str(), shade(0, 0.68)),
-            (id.secondary.as_str(), shade(1, 0.62)),
+            (id.subtitle.as_str(), shade(4, 0.74)),
+            (id.secondary.as_str(), shade(3, 0.62)),
         ];
-        let extra = lines
-            .iter()
-            .filter(|(line, _)| show_meta && !line.is_empty())
-            .count() as i32;
-        let gap = i32::from(large && extra > 0 && f.h >= 24);
-        let height = if id.text.is_empty() { 0 } else { title_h } + extra + gap;
-        let title_width = if large {
-            self.width
-        } else {
-            count(&id.text, available)
-        };
-        let width = lines
-            .iter()
-            .filter(|_| show_meta)
-            .map(|(line, _)| count(line, available))
-            .fold(title_width, i32::max);
-        if width == 0 {
-            return;
+        let lines = lines.iter().filter(|(line, _)| !line.is_empty());
+        let extra = lines.clone().count() as i32;
+        let gap = i32::from(extra > 0 && f.h >= 24);
+        let height = (self.height + 1 + self.depth + gap + extra).min(f.h);
+        let (left, right, top, bottom) = sides(id.layout);
+        let x = match (left, right) {
+            (true, _) => 2,
+            (_, true) => f.w - 2 - self.width,
+            _ => (f.w - self.width) / 2,
         }
-        let layout = match (id.layout, mode) {
-            (Layout::Auto, Mode::Identity) => Layout::Center,
-            (Layout::Auto, Mode::Rain) => Layout::BottomLeft,
-            (Layout::Auto, Mode::Spectrum) => Layout::Top,
-            (Layout::Auto, Mode::Dimension) => Layout::Bottom,
-            (Layout::Auto, Mode::Inferno) => Layout::Top,
-            (Layout::Auto, Mode::Orbit | Mode::Galaxy | Mode::Singularity) => Layout::BottomLeft,
-            (manual, _) => manual,
-        };
-        let left = matches!(layout, Layout::TopLeft | Layout::BottomLeft);
-        let right = matches!(layout, Layout::TopRight | Layout::BottomRight);
-        let x = if left {
-            margin
-        } else if right {
-            f.w - margin - width
-        } else {
-            (f.w - width) / 2
-        };
-        let center = (f.h - height) / 2;
-        let y = match layout {
-            Layout::Top | Layout::TopLeft | Layout::TopRight => i32::from(f.h >= 5) * 2,
-            Layout::Bottom | Layout::BottomLeft | Layout::BottomRight => {
-                f.h - height - i32::from(f.h >= 8) * 2
-            }
-            _ if animated && id.layout == Layout::Auto => center - (f.h / 13).clamp(1, 4),
-            _ => center,
+        .max(2);
+        let y = match (top, bottom) {
+            (true, _) => 2,
+            (_, true) => f.h - height - 1,
+            _ => (f.h - height) / 2,
         }
-        .clamp(0, (f.h - height).max(0));
-        let align = |w| {
-            if left {
-                x
-            } else if right {
-                x + width - w
-            } else {
-                x + (width - w) / 2
-            }
-        };
-        let title_x = align(title_width);
-        if !animated
-            && id.layout == Layout::Auto
-            && matches!(
-                mode,
-                Mode::Rain | Mode::Orbit | Mode::Galaxy | Mode::Singularity
-            )
-        {
-            f.erase(x - 1, y - 1, width + 3, height + 2);
-            if x > 0 && f.h >= 8 {
-                let line = if config.ascii { '|' } else { '│' };
-                for row in y..y + height {
-                    f.put(x - 1, row, line, shade(1, 0.54));
-                }
-            }
-        }
-        if large {
-            self.compose(
-                f,
-                config,
-                title_x,
-                y,
-                time - self.appeared.unwrap_or(time),
-                audio,
-            );
-        } else {
-            f.text(
-                title_x,
-                y,
-                &id.text,
-                title_width,
-                shade(4, 0.96),
-                config.ascii,
-            );
-        }
-        let meta_y = y + if id.text.is_empty() { 0 } else { title_h } + gap;
-        if show_meta {
-            for (index, (text, ink)) in lines
-                .iter()
-                .filter(|(text, _)| !text.is_empty())
-                .enumerate()
-            {
-                let width = count(text, available);
-                f.text(
-                    align(width),
-                    meta_y + index as i32,
-                    text,
-                    width,
-                    *ink,
-                    config.ascii,
-                );
-            }
-        }
+        .max(0);
 
-        if animated && f.w >= 24 && f.h >= 13 {
-            let gap = (f.h / 11).clamp(2, 5);
-            let row = if y + height + gap + 1 < f.h {
-                y + height + gap
-            } else {
-                (y - gap).max(0)
+        self.advance(ctx, (x, y));
+        let floor = y + self.height;
+        self.reflect(f, ctx, x, floor + 1);
+        self.horizon(f, ctx, x, floor);
+        self.letters_at(f, ctx, x, y);
+        for (row, (text, ink)) in lines.enumerate() {
+            let width = count(text, f.w - 4);
+            let x = match (left, right) {
+                (true, _) => x,
+                (_, true) => x + self.width - width,
+                _ => x + (self.width - width) / 2,
             };
-            let width = (title_width + f.w / 8).max(f.w / 2).min(f.w - 6);
-            let x = (f.w - width) / 2;
-            let phase = 0.5 - 0.5 * (time * (0.98 + audio.bass * 0.14)).cos();
-            let pulse = phase * (width - 1) as f32;
-            let line = if config.ascii { '-' } else { '─' };
-            for col in 0..width {
-                let distance = (col as f32 - pulse).abs();
-                let energy = (1.0 - distance / (7.0 + self.strike * 13.0)).max(0.0);
-                f.put(
-                    x + col,
-                    row,
-                    if col == 0 || col == width - 1 {
-                        '+'
-                    } else {
-                        line
-                    },
-                    shade(if energy > 0.28 { 1 } else { 3 }, 0.14 + energy * 0.68),
-                );
-                if self.strike > 0.11 && distance < 9.0 && col % 4 == 0 {
-                    f.put(x + col, row - 1, '.', shade(2, energy * self.strike * 0.68));
+            let row = floor + 1 + self.depth + gap + row as i32;
+            f.text(x, row, text, width, *ink, ctx.config.ascii);
+        }
+    }
+
+    fn advance(&mut self, ctx: &SceneFrame<'_>, (x, y): (i32, i32)) {
+        let Signal { beat, .. } = ctx.audio;
+        let dt = ctx.dt.min(0.05);
+        if !self.present {
+            // Arrive as loose pieces that find their places.
+            self.present = true;
+            self.loose = true;
+            self.age = 0.0;
+            self.strike = 0.0;
+            let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+            for piece in &mut self.face {
+                let unit = |shift: u32| (piece.grain >> shift & 255) as f32 / 255.0 - 0.5;
+                piece.shift = (unit(0) * w * 0.55, unit(8) * h * 0.9);
+                piece.speed = (0.0, 0.0);
+            }
+        }
+        self.age += dt;
+        self.strike = (self.strike - dt * 2.35).max(0.0);
+        if beat > 0.14 && beat > self.last_beat + 0.033 {
+            self.strike = self.strike.max((beat * 1.8 + 0.36).min(1.0));
+        }
+        self.last_beat = beat;
+        self.lamp = ease(self.lamp, f32::from(u8::from(ctx.mouse.is_some())), 4.0, dt);
+
+        if let Some((cx, cy)) = ctx.click {
+            self.loose = true;
+            for piece in &mut self.face {
+                let dx = (x + piece.x) as f32 + piece.shift.0 - cx as f32;
+                let dy = ((y + piece.y) as f32 + piece.shift.1 - cy as f32) * 2.0;
+                let away = dx.hypot(dy).max(1.0);
+                let kick =
+                    210.0 / (1.0 + away * 0.13) * (0.45 + (piece.grain >> 16 & 255) as f32 / 255.0);
+                piece.speed.0 += dx / away * kick;
+                piece.speed.1 += dy / away * kick * 0.5;
+            }
+        }
+        if self.loose {
+            self.loose = false;
+            for piece in &mut self.face {
+                // A spring with just enough damping to settle without ringing.
+                let stiff = 15.0 + (piece.grain >> 24) as f32 * 0.07;
+                let damp = stiff.sqrt() * 1.8;
+                piece.speed.0 -= (piece.shift.0 * stiff + piece.speed.0 * damp) * dt;
+                piece.speed.1 -= (piece.shift.1 * stiff + piece.speed.1 * damp) * dt;
+                piece.shift.0 += piece.speed.0 * dt;
+                piece.shift.1 += piece.speed.1 * dt;
+                let still = piece.shift.0.abs() < 0.3
+                    && piece.shift.1.abs() < 0.3
+                    && piece.speed.0.abs() + piece.speed.1.abs() < 1.5;
+                if still {
+                    piece.shift = (0.0, 0.0);
+                    piece.speed = (0.0, 0.0);
+                } else {
+                    self.loose = true;
                 }
             }
         }
     }
-    fn compose(&self, f: &mut Frame, config: &Config, x: i32, y: i32, age: f32, audio: Signal) {
-        let age = age.max(0.0);
-        let phase = age % 16.0;
-        let ease = |p: f32| {
-            let p = p.clamp(0.0, 1.0);
-            p * p * (3.0 - 2.0 * p)
-        };
-        let curtain = ease(phase / 2.25);
-        let rebuild = ease((phase - 12.8) / 0.75) * (1.0 - ease((phase - 13.60) / 1.18));
-        let release = ease((phase - 15.05) / 0.95);
-        let impact = (rebuild * 0.60).max(self.strike);
-        let sweep = ((age * 0.57).fract() * 1.34) - 0.17;
-        let bass = audio.bass.sqrt().clamp(0.0, 1.0);
-        let stretch = 1.0 + bass * 0.115;
-        // Map shared edges, not point centers. Adjacent source cells then cover a
-        // continuous interval even when bass expands a row by several columns.
-        let width = (self.width as f32 * stretch).round() as i32;
-        let origin = (x - (width - self.width) / 2).clamp(2, f.w - 2 - width);
-        let edge = |col: i32| origin + (col as f32 * stretch).round() as i32;
-        let clipped = |f: &mut Frame, px, py, ch, ink| {
-            if px >= 2 && px < f.w - 2 && py >= 0 && py < f.h {
-                f.put(px, py, ch, ink);
-            }
-        };
-        let seam = if self.strike > 0.18 {
-            1.07 - self.strike * 0.86
-        } else {
-            0.16 + rebuild * 0.64
-        };
 
-        // An offset silhouette reads as chromatic separation while leaving the front face intact.
-        if impact > 0.14 {
-            for point in self.points.iter().filter(|point| point.coverage < 16) {
-                let row = point.y as f32 / self.height as f32;
-                if (row - seam).abs() < 0.22 {
-                    let dx = (impact * 7.0).ceil() as i32;
-                    let px = edge(point.x);
-                    let line = if config.ascii { ':' } else { '·' };
-                    clipped(
-                        f,
-                        px - dx,
-                        y + point.y - 1,
-                        line,
-                        shade(2, 0.39 + impact * 0.42),
-                    );
-                    clipped(
-                        f,
-                        px + dx,
-                        y + point.y + 1,
-                        line,
-                        shade(1, 0.40 + impact * 0.39),
-                    );
+    fn letters_at(&self, f: &mut Frame, ctx: &SceneFrame<'_>, x: i32, y: i32) {
+        let inside = |px: i32, py: i32| px >= 2 && px < f.w - 2 && py >= 0 && py < f.h;
+        // A hit tears the word along one line and pulls its colours apart.
+        let seam = 1.07 - self.strike * 0.86;
+        let slip = |row: i32| {
+            let near = (1.0 - (row as f32 / self.height as f32 - seam).abs() * 5.0).max(0.0);
+            let side = if row / 2 % 2 == 0 { 1.0 } else { -1.0 };
+            (self.strike * near * side * 6.0).round() as i32
+        };
+        let mut stamps = Vec::new();
+        if self.strike > 0.16 {
+            let apart = (self.strike * 5.0).ceil() as i32;
+            for piece in &self.face {
+                let (px, py) = (x + piece.x + slip(piece.y), y + piece.y);
+                for (dx, color) in [(-apart, 1.0), (apart, 0.76)] {
+                    if inside(px + dx, py) {
+                        stamps.push((px + dx, py, piece.cell(hue(color, self.strike * 0.55))));
+                    }
                 }
             }
         }
-        let mut row = -1;
-        let mut normalized = 0.0;
-        let mut slip = 0;
-        for point in &self.points {
-            if point.y != row {
-                row = point.y;
-                normalized = point.y as f32 / self.height as f32;
-                let offset = (1.0 - (normalized - seam).abs() * 6.4).max(0.0);
-                slip = (impact * offset * 7.2).round() as i32
-                    * if (point.y / 2) & 1 == 0 { 1 } else { -1 };
-                slip = slip.clamp(2 - origin, f.w - 2 - origin - width);
+        let sweep = (self.age * 0.17).fract() * 1.9 - 0.35;
+        let pointer = ctx.mouse.map(|(mx, my)| (mx as f32, my as f32));
+        let glow = ctx.audio.bass * 0.16 + self.strike * 0.12;
+        for piece in &self.face {
+            let (u, v) = (
+                piece.x as f32 / self.width as f32,
+                piece.y as f32 / self.height as f32,
+            );
+            let (dx, dy) = piece.shift;
+            let px = x + piece.x + slip(piece.y) + dx.round() as i32;
+            let py = y + piece.y + dy.round() as i32;
+            if !inside(px, py) {
+                continue;
             }
-            let column = point.x as f32 / self.width as f32;
-            let reveal_at = column.mul_add(0.74, normalized * 0.18);
-            let mask = ease((curtain - reveal_at + 0.09) * 10.0)
-                * (1.0 - ease((release - (1.0 - reveal_at)) * 8.0));
-            let scan = (1.0 - (column - sweep + normalized * 0.11).abs() * 8.5).max(0.0);
-            let px = edge(point.x);
-            let py = y + row;
-            if mask < 0.87 {
-                if point.grain & 7 == 0 {
-                    let scatter = ((1.0 - mask) * 9.0).round() as i32;
-                    let direction = if point.grain & 8 == 0 { -1 } else { 1 };
-                    let side = (point.grain % 7) as i32 - 3;
-                    clipped(
-                        f,
-                        px - scatter * 2,
-                        py + scatter * direction + side,
-                        '.',
-                        shade(if direction == 1 { 1 } else { 3 }, 0.29 + mask * 0.37),
-                    );
-                }
-                if mask < 0.12 {
-                    continue;
-                }
-            }
-            let light = f32::from(point.coverage) / 18.0;
-            let ridge = (1.0 - (normalized - 0.29 - column * 0.12).abs() * 4.6).max(0.0);
-            let layer = if scan > 0.62 && audio.treble > 0.16 {
-                2
-            } else if normalized > 0.73 {
-                1
-            } else if normalized > 0.42 {
-                0
-            } else {
-                4
-            };
-            let glyph = if mask < 0.67 {
-                b"*+:01"[point.grain as usize % 5] as char
-            } else if config.ascii {
-                b".:+#@#"[(light * 5.0) as usize] as char
-            } else if light > 0.93 && (point.x + row * 2) % 7 < 4 {
-                '█'
-            } else if light > 0.71 {
-                if point.grain & 3 == 0 { '▓' } else { '▒' }
-            } else if light > 0.44 {
-                '░'
-            } else {
-                '·'
-            };
-            let wave = (scan * audio.mids.sqrt() * 0.38 + ridge * 0.27 + bass * 0.17).min(0.61);
-            let ink = shade(layer, (0.13 + light * 0.66 + wave + impact * 0.10) * mask);
-            for dest in px..edge(point.x + 1) {
-                f.put(dest + slip, py, glyph, ink);
+            let band = (1.0 - (u + (0.5 - v) * 0.16 - sweep).abs() * 11.0).max(0.0);
+            let lamp = pointer.map_or(0.0, |(mx, my)| {
+                let away = ((px as f32 - mx) * 0.5).hypot(py as f32 - my);
+                (1.0 - away / 9.0).max(0.0) * self.lamp
+            });
+            let loose = (dx.hypot(dy * 2.0) / 30.0).min(0.6);
+            let light = 0.88 - v * 0.10 + glow + band * 0.30 + lamp * 0.34 - loose;
+            // Colour runs down the word and stays flat along each row.
+            let color = (v * 0.52 - lamp * 0.10 + ctx.audio.treble * 0.10).max(0.0);
+            stamps.push((px, py, piece.cell(hue(color, (light * 9.0).round() / 9.0))));
+        }
+        for (x, y, cell) in stamps {
+            f.set(x, y, cell);
+        }
+    }
+
+    fn horizon(&self, f: &mut Frame, ctx: &SceneFrame<'_>, x: i32, y: i32) {
+        let reach = (self.width / 7).min(x - 2).max(0);
+        let (from, to) = (x - reach, x + self.width + reach);
+        let middle = (from + to) as f32 * 0.5;
+        let half = (to - from) as f32 * 0.5;
+        let sway = (self.age * 0.62).sin() * half * 0.8;
+        for col in from..to {
+            let edge = 1.0 - ((col as f32 - middle) / half).abs();
+            let spot = 1.0 - (col as f32 - middle - sway).abs() / (12.0 + self.strike * 30.0);
+            let light = 0.16
+                + edge.min(0.3) * 0.5
+                + spot.max(0.0) * (0.5 + ctx.audio.bass * 0.3)
+                + self.strike * 0.2;
+            let light = (light * edge.min(0.12) / 0.12 * 8.0).round() / 8.0;
+            if light > 0.0 {
+                f.put(col, y, '─', hue(0.22, light));
             }
         }
     }
+
+    fn reflect(&self, f: &mut Frame, ctx: &SceneFrame<'_>, x: i32, y: i32) {
+        let settled = smooth(0.5, 1.8, self.age);
+        let swell = 0.55 + ctx.audio.bass * 1.9 + self.strike * 1.2;
+        for piece in &self.mirror {
+            let depth = piece.y as f32 / self.depth as f32;
+            let wave = (piece.y as f32 * 1.35 - ctx.time * 2.1).sin() * swell * (0.5 + depth * 1.6);
+            let light = (1.0 - depth).powf(1.3) * (0.40 + ctx.audio.bass * 0.22) * settled;
+            let px = x + piece.x + wave.round() as i32;
+            if light > 0.03 && px >= 2 && px < f.w - 2 {
+                let ink = hue(0.30 + depth * 0.25, (light * 12.0).ceil() / 15.0);
+                f.set(px, y + piece.y, piece.cell(ink));
+            }
+        }
+    }
+}
+
+/// A quiet caption for every other scene.
+fn label(f: &mut Frame, ctx: &SceneFrame<'_>) {
+    let id = &ctx.config.identity;
+    let margin = i32::from(f.w >= 12) * 2;
+    let available = f.w - margin * 2;
+    let lines = [
+        (id.text.as_str(), shade(4, 0.86)),
+        (id.subtitle.as_str(), shade(4, 0.56)),
+        (id.secondary.as_str(), shade(4, 0.44)),
+    ];
+    let shown = if f.h >= 6 { 3 } else { 1 };
+    let lines = lines
+        .iter()
+        .take(shown)
+        .filter(|(line, _)| !line.is_empty());
+    let height = lines.clone().count() as i32;
+    let layout = match (id.layout, ctx.config.scene) {
+        (Layout::Auto, Mode::Identity) => Layout::Center,
+        // Flames stand on the lower edge, so the name moves out of them.
+        (Layout::Auto, Mode::Inferno) => Layout::TopLeft,
+        (Layout::Auto, _) => Layout::BottomLeft,
+        (manual, _) => manual,
+    };
+    let (left, right, top, bottom) = sides(layout);
+    let y = match (top, bottom) {
+        (true, _) => i32::from(f.h >= 5),
+        (_, true) => f.h - height - i32::from(f.h >= 8),
+        _ => (f.h - height) / 2,
+    }
+    .max(0);
+    for (row, (text, ink)) in lines.enumerate() {
+        let width = count(text, available);
+        let x = match (left, right) {
+            (true, _) => margin,
+            (_, true) => f.w - margin - width,
+            _ => (f.w - width) / 2,
+        };
+        f.caption(x, y + row as i32, text, width, *ink, ctx.config.ascii);
+    }
+}
+
+fn sides(layout: Layout) -> (bool, bool, bool, bool) {
+    (
+        matches!(layout, Layout::TopLeft | Layout::BottomLeft),
+        matches!(layout, Layout::TopRight | Layout::BottomRight),
+        matches!(layout, Layout::Top | Layout::TopLeft | Layout::TopRight),
+        matches!(
+            layout,
+            Layout::Bottom | Layout::BottomLeft | Layout::BottomRight
+        ),
+    )
 }
 
 fn count(text: &str, width: i32) -> i32 {
@@ -424,57 +463,56 @@ fn count(text: &str, width: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+
+    fn play(w: u16, h: u16, ticks: usize, click: Option<usize>, beat: f32) -> (Typography, Frame) {
+        let config = Config {
+            scene: Mode::Identity,
+            ..Config::default()
+        };
+        let mut title = Typography::default();
+        let mut frame = Frame::new(w, h);
+        for tick in 0..ticks {
+            frame.clear();
+            title.draw(
+                &mut frame,
+                &SceneFrame {
+                    dt: 1.0 / 60.0,
+                    time: tick as f32 / 60.0,
+                    config: &config,
+                    audio: Signal {
+                        beat: if tick + 2 > ticks { beat } else { 0.0 },
+                        bass: beat,
+                        ..Signal::default()
+                    },
+                    mouse: None,
+                    click: (click == Some(tick)).then_some((i32::from(w) / 2, i32::from(h) / 2)),
+                },
+            );
+        }
+        (title, frame)
+    }
 
     #[test]
-    fn expanded_strokes_cover_their_full_span_and_respect_margins() {
+    fn letters_assemble_shatter_and_come_back() {
         for (w, h) in [(80, 24), (150, 40), (211, 49)] {
-            let mut text = Typography::default();
-            text.prepare("NULL", w, h);
-            for bass in [0.0, 0.09, 0.46, 1.0] {
-                let stretch = 1.0 + f32::sqrt(bass) * 0.115;
-                let expanded = (text.width as f32 * stretch).round() as i32;
-                for x in [2, (w - text.width) / 2, w - 2 - text.width] {
-                    let origin = (x - (expanded - text.width) / 2).clamp(2, w - 2 - expanded);
-                    let mut frame = Frame::new(w as u16, h as u16);
-                    text.compose(
-                        &mut frame,
-                        &Config::default(),
-                        x,
-                        2,
-                        6.0,
-                        Signal {
-                            bass,
-                            ..Signal::default()
-                        },
-                    );
-                    for point in &text.points {
-                        let start = (point.x as f32 * stretch).round() as i32;
-                        let end = ((point.x + 1) as f32 * stretch).round() as i32;
-                        for col in start..end {
-                            assert!(frame.marked(origin + col, 2 + point.y));
-                        }
-                    }
-                    for age in [0.6, 6.0, 13.6, 15.8] {
-                        frame.clear();
-                        text.compose(
-                            &mut frame,
-                            &Config::default(),
-                            x,
-                            2,
-                            age,
-                            Signal {
-                                bass,
-                                ..Signal::default()
-                            },
-                        );
-                        for row in 0..h {
-                            assert!(
-                                [0, 1, w - 2, w - 1]
-                                    .iter()
-                                    .all(|&col| !frame.marked(col, row))
-                            );
-                        }
-                    }
+            let (title, rest) = play(w, h, 260, None, 0.0);
+            assert!(title.width > 0 && !title.loose, "{w}x{h} never settled");
+            let (broken, frame) = play(w, h, 272, Some(262), 0.0);
+            assert!(broken.loose);
+            assert!(!frame.same_cells(&rest));
+            let (healed, _) = play(w, h, 560, Some(262), 0.0);
+            assert!(healed.face.iter().all(|piece| piece.shift == (0.0, 0.0)));
+        }
+    }
+
+    #[test]
+    fn nothing_touches_the_side_margins_even_on_a_hard_beat() {
+        for (w, h) in [(80, 24), (150, 40), (211, 49)] {
+            let (_, frame) = play(w, h, 200, Some(190), 1.0);
+            for row in 0..i32::from(h) {
+                for col in [0, 1, i32::from(w) - 2, i32::from(w) - 1] {
+                    assert!(!frame.marked(col, row), "{w}x{h} at {col},{row}");
                 }
             }
         }
