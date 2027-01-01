@@ -1,10 +1,10 @@
-//! For Eminem. A stage before the first line: red curtains, one light, one
-//! microphone on its cable, and a crowd that already knows every word.
+//! For Eminem. A stage before the first line: red curtains, one light, somebody
+//! in a hood, a microphone on its cable, and a crowd that knows every word.
 
 use crate::{
     canvas::{
-        Picture, Point, Rgb, View, blend, ease, hex, lerp, reveal, scale, segment, slab, smooth,
-        stamp, strata, turn,
+        Picture, Point, Rgb, View, blend, ease, hex, lerp, polygon, ramp, reveal, scale, segment,
+        slab, smooth, spline, stamp, strata, turn,
     },
     scene::hash,
     terminal::Frame,
@@ -33,7 +33,9 @@ pub fn scheme() -> Scheme {
 
 const FLOOR: f32 = 22.0;
 const HANG: Point = (0.0, -46.0);
-const CABLE: f32 = 42.0;
+const CABLE: f32 = 45.0;
+/// How large the microphone is drawn.
+const SIZE: f32 = 0.74;
 
 pub struct Curtain {
     dark: Picture,
@@ -45,6 +47,8 @@ pub struct Curtain {
     flashes: Vec<(Point, f32)>,
     beat: f32,
     seed: u32,
+    /// When the crowd last moved, and how much.
+    stir: (f32, f32),
 }
 
 /// Distance from the middle to the edge of the drawn curtain at a height.
@@ -68,8 +72,144 @@ fn cloth(level: f32, raised: bool, lit: bool) -> Rgb {
     scale(hex(0xe02a34), if lit { light * 1.3 } else { light })
 }
 
+/// Somebody with their hood up, head down and hands in the front pocket. Lit from
+/// straight above, so there is no face to see.
+fn figure(p: Point, lit: bool) -> Option<Rgb> {
+    let (x, y) = (p.0, p.1 - FLOOR - 3.4);
+    let side = (x.abs(), y);
+    if side.0 > 14.0 || !(-47.0..1.0).contains(&y) {
+        return None;
+    }
+    let cloth = |light: f32| {
+        // Out of the light only an outline is left of him.
+        let light = if lit { light } else { light * 0.16 + 0.02 };
+        Some(ramp(0x0e0f12, 0xf7f9fc, (light * 14.0).round() / 14.0))
+    };
+    let hood = spline(
+        &[
+            (0.0, -45.6),
+            (3.6, -44.4),
+            (5.6, -40.6),
+            (5.9, -36.6),
+            (7.6, -33.4),
+            (0.0, -31.0),
+            (-7.6, -33.4),
+            (-5.9, -36.6),
+            (-5.6, -40.6),
+            (-3.6, -44.4),
+        ],
+        4,
+    );
+    let hood = polygon((x, y), &hood);
+    if hood < 0.0 {
+        let opening = (x / 3.5).hypot((y + 37.8) / 4.6);
+        if opening < 1.0 {
+            // A chin and the tip of a nose are all the light finds.
+            let chin = (x / 1.9).hypot((y + 34.6) / 0.95) < 1.0;
+            let nose = (x / 0.8).hypot((y + 37.4) / 0.8) < 1.0;
+            return if lit && (chin || nose) {
+                Some(ramp(0x0a0706, 0xffe6b6, 0.42))
+            } else {
+                cloth(0.0)
+            };
+        }
+        return cloth(if opening < 1.28 {
+            0.20
+        } else if y < -42.6 {
+            0.74
+        } else if x < -3.0 {
+            0.50
+        } else {
+            0.34
+        });
+    }
+    // Two cords hang from the hood, over the pocket and the sleeves.
+    if segment(side, (2.3, -32.6), (2.6, -25.6)) < 0.42 {
+        return cloth(0.86);
+    }
+    let arms =
+        segment(side, (9.0, -29.4), (11.2, -21.6)).min(segment(side, (11.2, -21.6), (6.4, -17.4)))
+            - 2.5;
+    let torso = polygon(
+        side,
+        &[
+            (0.0, -33.4),
+            (6.8, -32.6),
+            (10.6, -29.8),
+            (9.6, -22.0),
+            (8.8, -13.6),
+            (0.0, -13.0),
+        ],
+    );
+    let pocket = polygon(
+        side,
+        &[(0.0, -21.0), (5.0, -21.0), (7.4, -15.6), (0.0, -15.6)],
+    );
+    if arms < 0.0 {
+        let top = segment(side, (8.0, -30.6), (11.6, -27.0)) < 1.5;
+        let crease = segment(side, (10.2, -22.6), (12.8, -20.8)) < 0.45;
+        return cloth(if top {
+            0.72
+        } else if crease {
+            0.12
+        } else if x < 0.0 {
+            0.42
+        } else {
+            0.28
+        });
+    }
+    if torso < 0.0 {
+        let hem = y > -15.0;
+        let shoulder = y < -30.6;
+        return cloth(if hem {
+            0.14
+        } else if shoulder {
+            0.66
+        } else if pocket < 0.0 {
+            if pocket > -0.6 { 0.12 } else { 0.34 }
+        } else if (x + 3.0).abs() < 0.5 && y > -28.0
+            || segment((x, y), (4.0, -27.0), (6.0, -20.0)) < 0.5
+        {
+            0.14
+        } else if x < -2.0 {
+            0.36
+        } else {
+            0.24
+        });
+    }
+    let legs = segment(side, (3.9, -13.6), (4.4, -2.6)) - 3.0;
+    if legs < 0.0 && y < -1.8 {
+        let knee = segment(side, (2.4, -7.4), (5.6, -6.8)) < 0.5;
+        let light = if knee {
+            0.10
+        } else if x < 0.0 {
+            0.30
+        } else {
+            0.20
+        };
+        return cloth(light * 0.62);
+    }
+    let shoe = polygon(
+        side,
+        &[
+            (1.6, -2.4),
+            (6.4, -2.4),
+            (8.6, -0.6),
+            (8.6, 0.6),
+            (1.6, 0.6),
+        ],
+    );
+    if shoe < 0.0 {
+        return cloth(if y > -0.5 { 0.50 } else { 0.92 });
+    }
+    None
+}
+
 fn stage(p: Point, view: &View, lit: bool) -> Rgb {
     let (x, level) = (p.0.abs(), view.level(p.1));
+    if let Some(color) = figure(p, lit) {
+        return color;
+    }
     let mut color = if lit {
         // Dust in the air is what makes a beam visible.
         blend(hex(0x4a3a2a), hex(0x2b2119), smooth(-40.0, 20.0, level))
@@ -91,7 +231,7 @@ fn stage(p: Point, view: &View, lit: bool) -> Rgb {
     if x > edge && p.1 < 26.0 {
         // Folds run down from the rail and gather at the tie.
         let across = ((x - edge) / (78.0 - edge)).max(0.0).powf(0.8);
-        let fold = (across * 46.0).sin() + (across * 17.0).sin() * 0.35;
+        let fold = (across * 34.0).sin() + (across * 13.0).sin() * 0.35;
         color = cloth(level, fold > 0.12, lit);
         if (p.1 - 10.0 - (x - edge) * 0.10).abs() < 1.3 && x < edge + 15.0 {
             color = hex(0xd99a35);
@@ -122,21 +262,29 @@ impl Curtain {
             flashes: Vec::new(),
             beat: 0.0,
             seed: 1,
+            stir: (-1.0, 0.0),
         }
     }
 
     fn microphone(&self, f: &mut Frame, view: &View) {
-        let place = |p: Point| turn((p.0 - HANG.0, p.1 - HANG.1), self.swing);
+        let hung = |p: Point| turn((p.0 - HANG.0, p.1 - HANG.1), self.swing);
+        // The body is measured from the end of the cable.
+        let place = |p: Point| {
+            let (x, y) = hung(p);
+            (x / SIZE, (y - CABLE) / SIZE)
+        };
         let (s, c) = self.swing.sin_cos();
         let end = (HANG.0 + s * CABLE, HANG.1 + c * CABLE);
-        let area = (end.0 - 17.0, end.1 - 14.0, end.0 + 17.0, end.1 + 17.0);
-        // A thin dark cable, then the body, the grille and its ribs.
-        let cable = |p: Point| segment(place(p), (0.0, 0.0), (0.0, CABLE)) - 0.42;
+        let area = (end.0 - 13.0, end.1 - 11.0, end.0 + 13.0, end.1 + 13.0);
+        // A thin cable, then the body, the grille and its ribs.
+        let cable = |p: Point| segment(hung(p), (0.0, 0.0), (0.0, CABLE)) - 0.42;
         let reach = (end.0.min(0.0) - 2.0, HANG.1, end.0.max(0.0) + 2.0, end.1);
         stamp(f, view, reach, cable, |_| tone(3, 0.38));
-        let neck = |p: Point| slab(place(p), (0.0, CABLE - 2.0), (2.1, 3.0), 0.8);
+        let neck = |p: Point| slab(place(p), (0.0, -2.0), (2.1, 3.0), 0.8);
         stamp(f, view, area, neck, |_| tone(3, 0.55));
-        let shell = |p: Point| slab(place(p), (0.0, CABLE + 7.0), (6.4, 9.2), 5.2);
+        // A dark line around it keeps it apart from whoever stands behind.
+        let shell = |p: Point| slab(place(p), (0.0, 7.0), (6.4, 9.2), 5.2) * SIZE;
+        stamp(f, view, area, |p| shell(p) - 0.7, |_| tone(3, 0.0));
         stamp(f, view, area, shell, |p| {
             let (x, _) = place(p);
             tone(
@@ -144,27 +292,27 @@ impl Curtain {
                 if x < -3.6 {
                     1.0
                 } else if x > 3.2 {
-                    0.46
+                    0.50
                 } else {
-                    0.78
+                    0.82
                 },
             )
         });
         let ribs = |p: Point| {
             let (x, y) = place(p);
-            let y = y - CABLE - 7.0;
-            let slot = ((y / 2.9).round() * 2.9 - y).abs() - 0.62;
-            slot.max(slab((x, y), (0.0, 0.0), (4.6, 7.2), 3.6))
+            let y = y - 7.0;
+            let slot = ((y / 3.6).round() * 3.6 - y).abs() - 0.78;
+            slot.max(slab((x, y), (0.0, 0.0), (4.6, 7.2), 3.6)) * SIZE
         };
-        stamp(f, view, area, ribs, |_| tone(3, 0.10));
-        let band = |p: Point| slab(place(p), (0.0, CABLE + 7.0), (6.9, 0.95), 0.3);
+        stamp(f, view, area, ribs, |_| tone(3, 0.08));
+        let band = |p: Point| slab(place(p), (0.0, 7.0), (6.9, 1.1), 0.3) * SIZE;
         stamp(f, view, area, band, |_| tone(5, 0.95));
     }
 
     /// The front rows as one silhouette, with a few hands in the air.
     fn crowd(&self, f: &mut Frame, view: &View, t: f32) {
         // They stand still and wait until something plays.
-        let sway = (self.bounce * 7.0).min(1.0) * 0.5 + self.bounce * 3.2;
+        let sway = (self.stir.1 * 7.0).min(1.0) * 0.5 + self.stir.1 * 3.2;
         let height = |x: f32| {
             let mut top = 0.0_f32;
             for near in -1..=1 {
@@ -245,7 +393,7 @@ impl Piece for Curtain {
         self.speed += (ctx.time * 0.9).sin() * 0.16 * dt;
         self.swing = (self.swing + self.speed * dt).clamp(-1.1, 1.1);
 
-        let (aim, wide) = (self.aim, 17.0 + self.bounce * 3.0);
+        let (aim, wide) = (self.aim, 17.0 + self.stir.1 * 3.0);
         let rig = (aim * 0.25, -52.0);
         reveal(f, &view, &self.lit, |p| {
             if p.1 > FLOOR + 2.0 {
@@ -271,7 +419,12 @@ impl Piece for Curtain {
             flash.1 += ctx.dt;
         }
         self.flashes.retain(|flash| flash.1 < 0.16);
-        self.crowd(f, &view, ctx.time);
+        // Everyone at once is a lot of picture, so they move on every other frame.
+        let tick = (ctx.time * 30.0).floor();
+        if tick != self.stir.0 {
+            self.stir = (tick, self.bounce);
+        }
+        self.crowd(f, &view, tick / 30.0);
         for ((x, y), age) in &self.flashes {
             if *age > 0.0 {
                 let size = 2.6 * (1.0 - age / 0.16);
