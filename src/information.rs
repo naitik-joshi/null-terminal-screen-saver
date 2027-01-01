@@ -152,7 +152,9 @@ impl Information {
         let has_clock = !self.time.is_empty();
         let exhibit = Exhibit::of(config);
         // In a small window big digits would cover half of a drawing.
-        let wanted = if exhibit.is_some() && (frame.w < 112 || frame.h < 30) {
+        // A short window has no corner to spare for tall figures.
+        let crowded = frame.h < 22 || exhibit.is_some() && (frame.w < 112 || frame.h < 30);
+        let wanted = if crowded {
             ClockStyle::Compact
         } else {
             config.clock_style
