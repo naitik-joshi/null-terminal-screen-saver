@@ -4,8 +4,9 @@ Extract the archive and run ./null in a terminal, or .\null.exe on Windows.
 Copy the executable into a directory on PATH to launch it with null.
 Run null --help for command-line options or null doctor for diagnostics.
 
-Use the arrows to change scenes, S for settings, V for Spectrum styles
-or Dimension objects, Space to pause, and Q or Ctrl+C to quit. Use
+Use the arrows to change scenes, S for settings, V for the next Spectrum
+style, Dimension object, record or world, Space to pause, and Q or Ctrl+C
+to quit. Move the pointer over a scene, or click it. Use
 null --eco for a 15 FPS ceiling. In settings, Ctrl+S saves and Esc cancels.
 On macOS, run ./null from an existing shell to return to its prompt.
 Finder may leave the finished terminal window open after its shell exits.
