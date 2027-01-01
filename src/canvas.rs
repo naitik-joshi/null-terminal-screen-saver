@@ -7,7 +7,7 @@
 
 use crate::{
     scene::hash,
-    terminal::{Cell, shape},
+    terminal::{Cell, Frame, shape},
     theme::{INK, Ink, Mixer, VOID},
 };
 
@@ -79,9 +79,14 @@ pub fn cloud(x: f32, y: f32, layers: u32) -> f32 {
 
 /// Distance from a point to a line segment.
 pub fn segment(p: Point, a: Point, b: Point) -> f32 {
+    segment_squared(p, a, b).sqrt()
+}
+
+fn segment_squared(p: Point, a: Point, b: Point) -> f32 {
     let (px, py, bx, by) = (p.0 - a.0, p.1 - a.1, b.0 - a.0, b.1 - a.1);
     let along = ((px * bx + py * by) / (bx * bx + by * by).max(1e-6)).clamp(0.0, 1.0);
-    (px - bx * along).hypot(py - by * along)
+    let (x, y) = (px - bx * along, py - by * along);
+    x * x + y * y
 }
 
 /// Signed distance to a closed outline. Negative inside.
@@ -90,7 +95,7 @@ pub fn polygon(p: Point, outline: &[Point]) -> f32 {
     let mut inside = false;
     let mut last = outline[outline.len() - 1];
     for &next in outline {
-        nearest = nearest.min(segment(p, last, next));
+        nearest = nearest.min(segment_squared(p, last, next));
         if (last.1 > p.1) != (next.1 > p.1)
             && p.0 < (next.0 - last.0) * (p.1 - last.1) / (next.1 - last.1) + last.0
         {
@@ -98,6 +103,7 @@ pub fn polygon(p: Point, outline: &[Point]) -> f32 {
         }
         last = next;
     }
+    let nearest = nearest.sqrt();
     if inside { -nearest } else { nearest }
 }
 
@@ -178,6 +184,23 @@ pub fn fit<const N: usize>(samples: &[[f32; N]; 32]) -> (char, [f32; N], [f32; N
     (best.1, best.2, best.3)
 }
 
+/// The same choice for a plain outline, where each sample is in or out. Gives
+/// the glyph and how much of its ink and its paper is inside.
+fn fit_mask(inside: u32) -> (char, f32, f32) {
+    let sum = inside.count_ones() as f32;
+    let mut best = (sum * sum / 32.0 + 0.004, '█', sum / 32.0, 0.0);
+    for (mask, glyph) in PARTS {
+        let count = mask.count_ones() as f32;
+        let part = (inside & mask).count_ones() as f32;
+        let rest = sum - part;
+        let score = part * part / count + rest * rest / (32.0 - count);
+        if score > best.0 {
+            best = (score, glyph, part / count, rest / (32.0 - count));
+        }
+    }
+    (best.1, best.2, best.3)
+}
+
 /// Put two colours into a fitted glyph.
 pub fn compose(glyph: char, ink: Ink, rest: Ink) -> Cell {
     match glyph {
@@ -196,49 +219,364 @@ pub fn compose(glyph: char, ink: Ink, rest: Ink) -> Cell {
     }
 }
 
-/// Paint a whole picture once. Flat cells are sampled lightly and anything with
-/// an edge in it gets the full 4×8 grid.
-pub fn paint(w: i32, h: i32, mixer: &Mixer, shader: impl Fn(f32, f32) -> Rgb) -> Vec<Cell> {
-    let mut cells = Vec::with_capacity((w * h) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let at = |fx: f32, fy: f32| shader(x as f32 + fx, (y as f32 + fy) * 2.0);
-            let quick: [Rgb; 5] = [
-                at(0.12, 0.10),
-                at(0.88, 0.10),
-                at(0.50, 0.50),
-                at(0.12, 0.90),
-                at(0.88, 0.90),
-            ];
-            let spread = (0..3)
-                .map(|i| {
-                    let values = quick.iter().map(|q| q[i]);
-                    values.clone().fold(0.0, f32::max) - values.fold(f32::MAX, f32::min)
-                })
-                .fold(0.0, f32::max);
-            cells.push(if spread < 0.035 {
-                Cell::solid(mixer.ink(std::array::from_fn(|i| {
-                    quick.iter().map(|q| q[i]).sum::<f32>() / 5.0
-                })))
-            } else {
-                let samples: [Rgb; 32] = std::array::from_fn(|i| {
-                    at(
-                        (i % 4) as f32 * 0.25 + 0.125,
-                        (i / 4) as f32 * 0.125 + 0.0625,
-                    )
-                });
-                let (glyph, a, b) = fit(&samples);
-                compose(glyph, mixer.ink(a), mixer.ink(b))
-            });
+/// One cell of a painting, sampled lightly when flat and on the full 4×8 grid
+/// when there is an edge in it. Coordinates are in square units.
+fn render(x: i32, y: i32, mixer: &Mixer, crisp: bool, shader: &impl Fn(f32, f32) -> Rgb) -> Cell {
+    let at = |fx: f32, fy: f32| shader(x as f32 + fx, (y as f32 + fy) * 2.0);
+    let quick: [Rgb; 5] = [
+        at(0.12, 0.10),
+        at(0.88, 0.10),
+        at(0.50, 0.50),
+        at(0.12, 0.90),
+        at(0.88, 0.90),
+    ];
+    let spread = (0..3)
+        .map(|i| {
+            let values = quick.iter().map(|q| q[i]);
+            values.clone().fold(0.0, f32::max) - values.fold(f32::MAX, f32::min)
+        })
+        .fold(0.0, f32::max);
+    if spread < 0.035 {
+        return Cell::solid(if crisp {
+            mixer.exactly(quick[2])
+        } else {
+            mixer.ink(std::array::from_fn(|i| {
+                quick.iter().map(|q| q[i]).sum::<f32>() / 5.0
+            }))
+        });
+    }
+    let samples: [Rgb; 32] = std::array::from_fn(|i| {
+        at(
+            (i % 4) as f32 * 0.25 + 0.125,
+            (i / 4) as f32 * 0.125 + 0.0625,
+        )
+    });
+    let (glyph, mut a, mut b) = fit(&samples);
+    if crisp {
+        let apart = |p: Rgb, q: Rgb| (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f32>();
+        for side in [&mut a, &mut b] {
+            let mean = *side;
+            let nearest = samples
+                .iter()
+                .min_by(|p, q| apart(**p, mean).total_cmp(&apart(**q, mean)));
+            *side = *nearest.unwrap_or(&mean);
+        }
+        return compose(glyph, mixer.exactly(a), mixer.exactly(b));
+    }
+    compose(glyph, mixer.ink(a), mixer.ink(b))
+}
+
+/// Where a drawing sits on screen. Drawings are 150 units wide and 80 tall with
+/// the origin in the middle, and scale to fit. Anything wider or taller shows
+/// more of their surroundings.
+#[derive(Clone, Copy, PartialEq)]
+pub struct View {
+    pub cx: f32,
+    pub cy: f32,
+    pub unit: f32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl View {
+    pub fn of(f: &Frame) -> Self {
+        let (w, h) = (f.w as f32, f.h as f32 * 2.0);
+        Self {
+            cx: w * 0.5,
+            cy: h * 0.5,
+            unit: (w / 150.0).min(h / 80.0),
+            w: f.w,
+            h: f.h,
         }
     }
-    cells
+
+    /// The height of the middle of whichever cell row `y` falls in. Shading that
+    /// asks for this changes between rows and never inside one.
+    pub fn level(&self, y: f32) -> f32 {
+        self.local(0.0, (self.row(y).floor() + 0.5) * 2.0).1
+    }
+
+    /// The same view with the drawing at a fraction of its size and moved down.
+    pub fn inset(mut self, size: f32, down: f32) -> Self {
+        self.cy += down * self.unit;
+        self.unit *= size;
+        self
+    }
+
+    /// From square screen units to the drawing.
+    pub fn local(&self, x: f32, y: f32) -> Point {
+        ((x - self.cx) / self.unit, (y - self.cy) / self.unit)
+    }
+
+    /// The middle of a cell, such as the pointer's.
+    pub fn cell(&self, (x, y): (i32, i32)) -> Point {
+        self.local(x as f32 + 0.5, y as f32 * 2.0 + 1.0)
+    }
+
+    /// The screen column for a position in the drawing.
+    pub fn col(&self, x: f32) -> f32 {
+        self.cx + x * self.unit
+    }
+
+    /// The screen row, in whole cells and fractions of one.
+    pub fn row(&self, y: f32) -> f32 {
+        (self.cy + y * self.unit) * 0.5
+    }
+
+    /// Edges of the visible area, in the drawing's own units.
+    pub fn left(&self) -> f32 {
+        -self.cx / self.unit
+    }
+
+    pub fn bottom(&self) -> f32 {
+        (self.h as f32 * 2.0 - self.cy) / self.unit
+    }
+
+    /// Cells touched by a box in the drawing, clipped to the screen.
+    fn cells(&self, (x0, y0, x1, y1): (f32, f32, f32, f32)) -> (i32, i32, i32, i32) {
+        (
+            (self.col(x0).floor() as i32).max(0),
+            (self.row(y0).floor() as i32).max(0),
+            (self.col(x1).ceil() as i32).min(self.w),
+            (self.row(y1).ceil() as i32).min(self.h),
+        )
+    }
+}
+
+/// A picture painted once for each screen size and then only copied.
+pub struct Picture {
+    pub mixer: Mixer,
+    crisp: bool,
+    view: Option<View>,
+    cells: Vec<Cell>,
+    front: Vec<i32>,
+}
+
+impl Picture {
+    pub fn new(scheme: &crate::theme::Scheme) -> Self {
+        Self {
+            mixer: Mixer::new(scheme),
+            crisp: false,
+            view: None,
+            cells: Vec::new(),
+            front: Vec::new(),
+        }
+    }
+
+    /// For flat artwork: keep only colours that are really in the drawing and
+    /// blend none at the edges, so a pair of tones stays a pair.
+    pub fn flat(scheme: &crate::theme::Scheme) -> Self {
+        Self {
+            crisp: true,
+            ..Self::new(scheme)
+        }
+    }
+
+    /// Show the picture, painting it first if the screen has changed size.
+    /// Returns whether it had to.
+    pub fn show(
+        &mut self,
+        f: &mut Frame,
+        view: &View,
+        shader: impl Fn(Point) -> Rgb + Sync,
+    ) -> bool {
+        let fresh = self.prepare(view, shader);
+        f.blit(&self.cells);
+        fresh
+    }
+
+    /// Paint again even if the size has not changed.
+    pub fn repaint(&mut self, view: &View, shader: impl Fn(Point) -> Rgb + Sync) {
+        self.view = None;
+        self.prepare(view, shader);
+    }
+
+    /// Paint without showing. Rows are shared between a few threads, so even a
+    /// large screen is ready within a frame or two.
+    pub fn prepare(&mut self, view: &View, shader: impl Fn(Point) -> Rgb + Sync) -> bool {
+        if self.view == Some(*view) {
+            return false;
+        }
+        self.view = Some(*view);
+        self.cells = vec![Cell::solid(INK); (view.w * view.h) as usize];
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 6);
+        let w = view.w as usize;
+        let rows = std::sync::Mutex::new(self.cells.chunks_mut(w).enumerate());
+        let (mixer, crisp) = (&self.mixer, self.crisp);
+        let shader = |x: f32, y: f32| shader(view.local(x, y));
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some((y, row)) = rows.lock().ok().and_then(|mut rows| rows.next()) {
+                        for (x, cell) in row.iter_mut().enumerate() {
+                            *cell = render(x as i32, y as i32, mixer, crisp, &shader);
+                        }
+                    }
+                });
+            }
+        });
+        true
+    }
+
+    /// Mark the parts of the picture that stand in front of something live.
+    pub fn front(&mut self, view: &View, inside: impl Fn(Point) -> bool) {
+        self.front = (0..view.w * view.h)
+            .filter(|i| inside(view.cell((i % view.w, i / view.w))))
+            .collect();
+    }
+
+    /// Put those parts back after drawing behind them.
+    pub fn cover(&self, f: &mut Frame) {
+        for &i in &self.front {
+            f.set(i % f.w, i / f.w, self.cells[i as usize]);
+        }
+    }
+
+    pub fn cell(&self, x: i32, y: i32) -> Option<Cell> {
+        let view = self.view?;
+        let inside = x >= 0 && y >= 0 && x < view.w && y < view.h;
+        inside.then(|| self.cells[(y * view.w + x) as usize])
+    }
+}
+
+/// Light one picture through the shape of another: cells inside the beam come
+/// from `lit`. Edges follow quarter cells wherever both sides are flat.
+pub fn reveal(f: &mut Frame, view: &View, lit: &Picture, inside: impl Fn(Point) -> bool) {
+    for y in 0..view.h {
+        for x in 0..view.w {
+            let quarter = |i: i32| {
+                let (fx, fy) = ((i % 2) as f32 * 0.5 + 0.25, (i / 2) as f32 + 0.5);
+                inside(view.local(x as f32 + fx, y as f32 * 2.0 + fy))
+            };
+            let mask = (0..4).fold(0, |mask, i| mask | usize::from(quarter(i)) << i);
+            if mask == 0 {
+                continue;
+            }
+            let (Some(bright), Some(dark)) = (lit.cell(x, y), f.cell(x, y)) else {
+                continue;
+            };
+            match (bright.flat(), dark.flat()) {
+                (Some(a), Some(b)) if mask != 15 && a != b => f.set(x, y, shape(mask, a, b)),
+                _ if mask.count_ones() >= 2 => f.set(x, y, bright),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Lay a shape over the picture. `distance` is negative inside it, and `ink`
+/// picks one colour for each cell. The distance may fall short of the true one
+/// but must not exceed it along a row: far from an edge, whole stretches are
+/// skipped or filled on the strength of it.
+pub fn stamp(
+    f: &mut Frame,
+    view: &View,
+    area: (f32, f32, f32, f32),
+    distance: impl Fn(Point) -> f32,
+    ink: impl Fn(Point) -> Ink,
+) {
+    trace(view, area, distance, |x, y, inside| {
+        press(f, x, y, inside, ink(view.cell((x, y))));
+    });
+}
+
+/// A shape worked out once and laid down many times, for things at rest.
+pub struct Stencil(Vec<(i32, i32, u32)>);
+
+impl Stencil {
+    pub fn cut(view: &View, area: (f32, f32, f32, f32), distance: impl Fn(Point) -> f32) -> Self {
+        let mut cells = Vec::new();
+        trace(view, area, distance, |x, y, inside| {
+            cells.push((x, y, inside));
+        });
+        Self(cells)
+    }
+
+    pub fn lay(&self, f: &mut Frame, view: &View, ink: impl Fn(Point) -> Ink) {
+        for &(x, y, inside) in &self.0 {
+            press(f, x, y, inside, ink(view.cell((x, y))));
+        }
+    }
+}
+
+/// Visit every cell a shape touches, with the samples that fall inside it.
+fn trace(
+    view: &View,
+    area: (f32, f32, f32, f32),
+    distance: impl Fn(Point) -> f32,
+    mut visit: impl FnMut(i32, i32, u32),
+) {
+    let (x0, y0, x1, y1) = view.cells(area);
+    let reach = 1.15 / view.unit;
+    for y in y0..y1 {
+        let mut x = x0;
+        while x < x1 {
+            let near = distance(view.cell((x, y)));
+            let clear = ((near.abs() - reach) * view.unit).min(4096.0);
+            if clear > 0.0 {
+                let stretch = (x + 1 + clear as i32).min(x1);
+                if near < 0.0 {
+                    (x..stretch).for_each(|x| visit(x, y, u32::MAX));
+                }
+                x = stretch;
+                continue;
+            }
+            let inside = (0..32).fold(0, |inside, i| {
+                let fx = x as f32 + (i % 4) as f32 * 0.25 + 0.125;
+                let fy = y as f32 * 2.0 + (i / 4) as f32 * 0.25 + 0.125;
+                inside | u32::from(distance(view.local(fx, fy)) < 0.0) << i
+            });
+            if inside != 0 {
+                visit(x, y, inside);
+            }
+            x += 1;
+        }
+    }
+}
+
+fn press(f: &mut Frame, x: i32, y: i32, inside: u32, ink: Ink) {
+    if inside == u32::MAX {
+        f.set(x, y, Cell::solid(ink));
+        return;
+    }
+    let below = f.cell(x, y).map_or(INK, Cell::base);
+    let (glyph, a, b) = fit_mask(inside);
+    match (a >= 0.5, b >= 0.5) {
+        (true, true) => f.set(x, y, Cell::solid(ink)),
+        (true, false) => f.set(x, y, compose(glyph, ink, below)),
+        (false, true) if glyph != '█' => f.set(x, y, compose(glyph, below, ink)),
+        _ => {}
+    }
+}
+
+/// Signed distance to a box with rounded corners.
+pub fn slab(p: Point, center: Point, half: Point, round: f32) -> f32 {
+    let (x, y) = (
+        (p.0 - center.0).abs() - half.0 + round,
+        (p.1 - center.1).abs() - half.1 + round,
+    );
+    let (ox, oy) = (x.max(0.0), y.max(0.0));
+    (ox * ox + oy * oy).sqrt() + x.max(y).min(0.0) - round
+}
+
+/// Signed distance to a circle.
+pub fn disc(p: Point, center: Point, radius: f32) -> f32 {
+    let (x, y) = (p.0 - center.0, p.1 - center.1);
+    (x * x + y * y).sqrt() - radius
+}
+
+/// Turn a point about the origin.
+pub fn turn((x, y): Point, angle: f32) -> Point {
+    let (s, c) = angle.sin_cos();
+    (x * c - y * s, x * s + y * c)
 }
 
 /// Stack flat layers in one column. Each entry is where a layer begins, in rows
 /// from the top, and its colour. The last entry ends the stack. Edges land on
 /// eighths of a row, and a thin stroke can sit at the top, middle or bottom.
-pub fn strata(frame: &mut crate::terminal::Frame, x: i32, layers: &[(f32, Ink)]) {
+pub fn strata(frame: &mut Frame, x: i32, layers: &[(f32, Ink)]) {
     let (Some(&(top, _)), Some(&(bottom, _))) = (layers.first(), layers.last()) else {
         return;
     };
@@ -262,6 +600,16 @@ pub fn strata(frame: &mut crate::terminal::Frame, x: i32, layers: &[(f32, Ink)])
             if at > 0.0 && ink != parts[count - 1].1 {
                 parts[count] = (at, ink);
                 count += 1;
+            }
+        }
+        // Whatever lies behind shows through above and below the stack.
+        if let Some(below) = frame.cell(x, row).map(Cell::base)
+            && below != INK
+        {
+            for part in &mut parts[..count] {
+                if part.1 == INK {
+                    part.1 = below;
+                }
             }
         }
         let cell = stack(&parts[..count]);
@@ -352,6 +700,53 @@ mod tests {
         assert_eq!((glyph, ink), ('█', [1.0]));
         let (glyph, lower, upper) = fit(&sample(|_, y| y < 4));
         assert!(glyph == '▄' && lower == [0.0] && upper == [1.0]);
+    }
+
+    #[test]
+    fn outlines_fit_the_same_glyph_as_full_samples() {
+        for seed in 0..3_000_u32 {
+            let (a, b) = (seed.wrapping_mul(2_654_435_761), seed.wrapping_mul(40_503));
+            // Solid patches as well as noise, since outlines are mostly patches.
+            let inside = match seed % 3 {
+                0 => a,
+                1 => u32::MAX << (a >> 27),
+                _ => ((a >> 24) * 0x0101_0101) & !(b & 0xff),
+            };
+            let samples = std::array::from_fn(|i| [(inside >> i & 1) as f32]);
+            let (glyph, [ink], [paper]) = fit(&samples);
+            assert_eq!(fit_mask(inside), (glyph, ink, paper), "{inside:032b}");
+        }
+    }
+
+    #[test]
+    fn stamps_skip_ahead_without_missing_an_edge() {
+        let star = [
+            (0.0, -14.0),
+            (3.0, -2.0),
+            (16.0, 1.0),
+            (2.0, 4.0),
+            (-5.0, 15.0),
+            (-2.0, 1.0),
+        ];
+        let shapes: [&dyn Fn(Point) -> f32; 3] = [
+            &|p| polygon(p, &star),
+            &|p| segment(p, (-20.0, -9.0), (18.0, 11.0)) - 0.4,
+            &|p| slab(p, (3.0, 2.0), (11.0, 7.0), 2.0).max(-disc(p, (4.0, 2.0), 4.0)),
+        ];
+        for (w, h) in [(60, 20), (150, 40), (240, 70)] {
+            for shape in shapes {
+                let draw = |distance: &dyn Fn(Point) -> f32| {
+                    let mut frame = Frame::new(w, h);
+                    let view = View::of(&frame);
+                    let area = (-30.0, -30.0, 30.0, 30.0);
+                    stamp(&mut frame, &view, area, distance, |_| shade(0, 1.0));
+                    frame
+                };
+                // A distance this small never lets it skip anything.
+                let careful = draw(&|p| shape(p).clamp(-0.01, 0.01));
+                assert!(draw(shape).same_cells(&careful));
+            }
+        }
     }
 
     #[test]
