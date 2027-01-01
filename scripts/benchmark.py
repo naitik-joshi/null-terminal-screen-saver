@@ -138,8 +138,8 @@ start = time.monotonic()
 while True:
     tick = time.monotonic() - start
     bands = []
-    for band in range(32):
-        x = band / 31
+    for band in range(64):
+        x = band / 63
         bass = (0.18 + 0.24 * abs(math.sin(tick * 2.8))) * math.exp(-x * 18)
         sweep = (0.14 + 0.10 * math.cos(tick * 1.79 + band)) * math.exp(-((x - 0.34) * 4)**2)
         treble = (0.008 + 0.055 * math.sin(tick * 1.8 + x * 12)**2) * math.exp(-((x - 0.79) * 5)**2)

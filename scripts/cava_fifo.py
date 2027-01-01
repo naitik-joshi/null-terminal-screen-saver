@@ -16,7 +16,7 @@ import time
 
 RATE = 44_100
 CHUNK = 882
-BANDS = 32
+BANDS = 64
 
 
 def feed(path, stop, began):
@@ -102,7 +102,7 @@ noise_reduction=0
                         band = 0 if t < 0.8 else 1 if 1.4 < t < 2.7 else 2 if 3.4 < t < 4.7 else 3 if t > 5.8 else None
                         if band is not None:
                             for line in rows:
-                                if re.fullmatch(rb"(?:[0-9]{1,4};){32}\r?", line):
+                                if re.fullmatch(rb"(?:[0-9]{1,4};){64}\r?", line):
                                     tones[band].append(tuple(map(int, line.strip().split(b";")[:-1])))
                 if began and time.monotonic() - began[0] > 7:
                     break
@@ -133,6 +133,6 @@ if __name__ == "__main__":
     print(subprocess.check_output([args.cava, "-v"], text=True).strip(), flush=True)
     with tempfile.TemporaryDirectory(prefix="null-cava-fifo-") as path:
         counts, peaks, bands = check(args.cava, Path(path))
-    print(f"Valid 32-band frames by phase {counts}")
+    print(f"Valid 64-band frames by phase {counts}")
     print(f"Peak raw levels in silence, 240 Hz, 2400 Hz, silence {peaks}")
     print(f"Dominant band indexes for the two tones {bands}")

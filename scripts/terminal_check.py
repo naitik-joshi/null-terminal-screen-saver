@@ -202,7 +202,7 @@ with open(os.environ["NULL_TEST_CHILDREN"], "a") as children:
 at = time.monotonic()
 while True:
     gain = "430;" if (time.monotonic() - at) % 4 < 1.55 else "0;"
-    print(gain * 32, flush=True)
+    print(gain * 64, flush=True)
     time.sleep(1 / 30)
 """)
     cava = work / "cava"
