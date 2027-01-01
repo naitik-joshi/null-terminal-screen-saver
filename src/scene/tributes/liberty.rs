@@ -1,7 +1,9 @@
-//! For Grand Theft Auto IV. A city across the river, late, in the rain. A
-//! helicopter follows the pointer, and every click makes it more serious.
+//! For Grand Theft Auto IV. A city across the river, late, in the rain, with a
+//! train on the bridge and a ferry on the water. A helicopter follows the
+//! pointer, and every click makes it more serious.
 
 use crate::{
+    audio::BANDS,
     canvas::{
         Picture, Point, Rgb, View, blend, disc, ease, hex, lerp, polygon, ramp, reveal, segment,
         slab, smooth, stamp,
@@ -43,6 +45,40 @@ struct Tower {
     top: f32,
     near: bool,
     key: u32,
+}
+
+impl Tower {
+    /// Setbacks, domes and spires, so that no two roofs match.
+    fn crown(&self, x: f32) -> f32 {
+        let half = (self.right - self.left) * 0.5;
+        let away = (x - self.left - half).abs();
+        let step = |reach: f32, tall: f32| if away < half * reach { tall } else { 0.0 };
+        match (self.near, self.key >> 4 & 7) {
+            // Steps up to a mast.
+            (false, 0) => step(0.72, 2.0) + step(0.42, 2.6) + step(0.12, 8.0),
+            (false, 1) => step(0.10, 10.0).max((1.0 - away / half).max(0.0) * 7.0),
+            (false, 2) => (1.0 - (away / half).powi(2)).max(0.0).sqrt() * 4.4,
+            (false, 3) => (1.0 - away / half) * 4.6,
+            (false, 4) => step(0.66, 3.0),
+            // A roof cut at a slant.
+            (false, 5) => (x - self.left) / half * 2.4,
+            // Water tanks stand on the older roofs in front.
+            (true, 0 | 1) => {
+                let tank = (x - self.left - half * 0.7).abs();
+                if tank < 1.7 { 3.6 - tank * 0.5 } else { 0.0 }
+            }
+            (true, 2) => step(0.5, 2.0),
+            (true, 3) => step(0.08, 5.0),
+            _ => 0.0,
+        }
+    }
+
+    /// Where a warning light belongs, on whatever stands highest.
+    fn tip(&self) -> Option<Point> {
+        let middle = (self.left + self.right) * 0.5;
+        let mast = !self.near && self.key >> 4 & 7 < 2;
+        mast.then(|| (middle, self.top - self.crown(middle) - 0.6))
+    }
 }
 
 fn towers() -> Vec<Tower> {
@@ -92,6 +128,8 @@ pub struct Liberty {
     wanted: f32,
     sirens: f32,
     levels: [f32; 10],
+    rooms: Vec<(i32, i32, usize, f32)>,
+    seen: Option<View>,
 }
 
 fn sky(y: f32) -> Rgb {
@@ -102,50 +140,103 @@ fn sky(y: f32) -> Rgb {
 
 /// The green lady at the mouth of the river, coffee in hand.
 fn statue(p: Point) -> Option<Rgb> {
-    let p = ((p.0 - 59.0) / 1.25, (p.1 - SHORE) / 1.25 + SHORE);
-    let island = slab(p, (0.0, 17.2), (13.0, 1.6), 1.2);
-    let plinth = polygon(p, &[(-5.6, 16.5), (-4.2, 9.0), (4.2, 9.0), (5.6, 16.5)]);
-    let ledge = slab(p, (0.0, 8.6), (5.0, 0.8), 0.2);
-    if island.min(plinth).min(ledge) < 0.0 {
-        return Some(hex(if p.0 < -1.5 { 0x3a3430 } else { 0x201e1e }));
+    let p = ((p.0 - 59.0) / 1.14, (p.1 - SHORE) / 1.14 + SHORE);
+    let stone = |light: u32| Some(hex(light));
+    // A star of old walls, a stepped base, and a tall plinth with a balcony.
+    let island = polygon(
+        p,
+        &[
+            (-17.0, 17.4),
+            (-13.0, 14.6),
+            (-8.0, 14.6),
+            (-7.0, 13.2),
+            (7.0, 13.2),
+            (8.0, 14.6),
+            (13.0, 14.6),
+            (17.0, 17.4),
+        ],
+    );
+    let plinth = polygon(p, &[(-5.4, 13.4), (-4.1, 6.6), (4.1, 6.6), (5.4, 13.4)]);
+    let ledge = slab(p, (0.0, 6.2), (5.0, 0.7), 0.1).min(slab(p, (0.0, 10.4), (5.2, 0.4), 0.0));
+    if ledge < 0.0 {
+        return stone(if p.0 < 1.0 { 0x6a5a4a } else { 0x3a3430 });
+    }
+    if island.min(plinth) < 0.0 {
+        let door = plinth < 0.0 && p.0.abs() < 1.1 && p.1 > 11.4;
+        return stone(if door {
+            0x120d09
+        } else if p.0 < -1.5 {
+            0x3a3430
+        } else {
+            0x201e1e
+        });
     }
     let robe = polygon(
         p,
         &[
-            (-4.2, 8.0),
-            (-3.0, 1.0),
-            (-3.3, -3.6),
-            (-1.6, -5.6),
-            (1.8, -5.6),
-            (3.4, -3.2),
-            (3.0, 1.0),
-            (4.4, 8.0),
+            (-4.4, 5.8),
+            (-3.4, 0.0),
+            (-3.2, -4.6),
+            (-3.6, -7.0),
+            (-1.6, -8.6),
+            (1.8, -8.6),
+            (3.6, -6.4),
+            (3.2, -2.0),
+            (4.6, 5.8),
         ],
     );
-    let arm = segment(p, (-2.4, -4.4), (-5.2, -11.6)) - 1.05;
-    let held = segment(p, (2.6, -3.0), (3.8, 0.6)) - 1.2;
-    let neck = segment(p, (0.2, -7.4), (0.2, -5.0)) - 0.95;
-    let head = disc((p.0, p.1 * 0.86), (0.2, -7.8), 1.95);
+    let arm = segment(p, (-2.6, -7.4), (-4.9, -11.4)).min(segment(p, (-4.9, -11.4), (-5.2, -15.6)))
+        - 1.05;
+    let held = segment(p, (3.0, -6.2), (4.6, -2.6)) - 1.15;
+    let tablet = polygon(p, &[(2.8, -5.4), (5.6, -6.2), (6.6, -1.4), (3.8, -0.6)]);
+    let neck = segment(p, (0.1, -10.2), (0.1, -8.0)) - 0.95;
+    let head = ((p.0 - 0.1) / 1.65).hypot((p.1 + 11.4) / 2.1) * 1.65 - 1.65;
     // Seven points would blur together at this size, so she has five.
     let crown = (-2..=2)
         .map(|i| {
-            let (s, c) = (i as f32 * 0.60).sin_cos();
-            let at = |r: f32| (0.2 + s * r, -10.0 - c * r);
-            segment(p, at(2.0), at(4.6)) - 0.30
+            let (s, c) = (i as f32 * 0.66).sin_cos();
+            let at = |r: f32| (0.1 + s * r, -12.4 - c * r);
+            segment(p, at(1.4), at(4.6)) - 0.38
         })
         .fold(f32::MAX, f32::min);
-    if slab(p, (-5.5, -14.0), (1.5, 2.0), 0.3) < 0.0 {
-        return Some(hex(0xffc266));
+    // A paper cup with a lid and a sleeve.
+    let cup = polygon(
+        p,
+        &[(-6.9, -20.0), (-3.7, -20.0), (-4.2, -16.0), (-6.4, -16.0)],
+    );
+    let lid = slab(p, (-5.3, -20.3), (2.0, 0.5), 0.1);
+    if cup.min(lid) < 0.0 {
+        let sleeve = p.1 > -18.9 && p.1 < -17.0;
+        return stone(if sleeve { 0xa8713c } else { 0xfff3d2 });
     }
-    (robe.min(arm).min(held).min(neck).min(head).min(crown) < 0.0).then(|| {
-        let fold = ((p.0 * 1.5 + p.1 * 0.12).sin() > 0.55) && p.1 > -3.0;
-        let band = head < 0.0 && p.1 < -10.2;
-        let side = if p.1 < -6.4 { 0.9 } else { -0.6 };
-        hex(if p.0 < side && !fold && !band {
-            0x86b8a4
+    let copper = |light: f32| Some(ramp(0x1a2a28, 0x86b8a4, light));
+    if tablet < 0.0 {
+        return copper(if tablet > -0.5 { 0.92 } else { 0.52 });
+    }
+    if head.min(neck).min(crown) < 0.0 {
+        let band = head < 0.0 && (p.1 + 12.7).abs() < 0.45;
+        let eyes = head < 0.0 && (p.1 + 11.5).abs() < 0.35 && (p.0.abs() - 0.7).abs() < 0.4;
+        return copper(if band || eyes {
+            0.34
+        } else if p.0 < 0.5 {
+            1.0
         } else {
-            0x4a6e62
-        })
+            0.62
+        });
+    }
+    if arm.min(held) < 0.0 {
+        return copper(if p.0 < -5.0 || held < 0.0 && p.0 < 3.4 {
+            1.0
+        } else {
+            0.66
+        });
+    }
+    (robe < 0.0).then(|| {
+        // Heavy cloth hangs from the left shoulder in long folds.
+        let fold = (p.0 * 1.7 + p.1 * 0.34).sin();
+        let light = 0.74 - p.0 * 0.07 + if fold > 0.45 { 0.20 } else { -0.10 };
+        let light = if fold < -0.6 { light - 0.22 } else { light };
+        ramp(0x1a2a28, 0x86b8a4, (light * 8.0).round() / 8.0)
     })
 }
 
@@ -192,20 +283,29 @@ fn city(p: Point, towers: &[Tower], lit: bool) -> Rgb {
         if x < tower.left || x > tower.right {
             continue;
         }
-        let middle = (tower.left + tower.right) * 0.5;
-        let half = (tower.right - tower.left) * 0.5;
-        // Setbacks and spires, so that no two roofs match.
-        let crown = match tower.key >> 4 & 7 {
-            0 if !tower.near => 7.0 * (1.0 - ((x - middle).abs() / 0.8).min(1.0)),
-            1 | 2 => 2.4 * f32::from(u8::from((x - middle).abs() < half * 0.55)),
-            3 if !tower.near => (1.0 - (x - middle).abs() / half) * 4.6,
-            _ => 0.0,
-        };
+        let crown = tower.crown(x);
         if y > tower.top - crown {
+            let roof = y < tower.top;
+            // Light from the street side catches one face of each building.
+            let face = x < lerp(tower.left, tower.right, 0.30);
+            let ledge = tower.key >> 9 & 3 == 0 && (y - tower.top).rem_euclid(9.0) < 0.8;
             color = match (tower.near, lit) {
                 // Distance fades the far row into the haze.
-                (false, false) => blend(hex(0x211e1c), hex(0x4f3b2b), smooth(-16.0, SHORE, y)),
-                (true, false) => hex(0x121216),
+                (false, false) => {
+                    let haze = smooth(-16.0, SHORE, y);
+                    if face || roof || ledge {
+                        ramp(0x06070a, 0x3a3430, 0.62 + haze * 0.38)
+                    } else {
+                        ramp(0x06070a, 0x3a3430, 0.40 + haze * 0.34)
+                    }
+                }
+                (true, false) => hex(if roof || ledge {
+                    0x24201f
+                } else if face {
+                    0x1a1819
+                } else {
+                    0x0e0e11
+                }),
                 (false, true) => hex(0x8b7f6c),
                 (true, true) => hex(0x57524a),
             };
@@ -224,6 +324,11 @@ fn city(p: Point, towers: &[Tower], lit: bool) -> Rgb {
     color
 }
 
+/// The round front of the helicopter.
+fn cabin(q: Point) -> f32 {
+    ((q.0 - 0.9) / 4.4).hypot(q.1 / 2.5) * 2.5 - 2.5
+}
+
 impl Liberty {
     pub fn new(scheme: &Scheme) -> Self {
         Self {
@@ -235,13 +340,14 @@ impl Liberty {
             wanted: 0.0,
             sirens: 0.0,
             levels: [0.0; 10],
+            rooms: Vec::new(),
+            seen: None,
         }
     }
 
-    /// Lit rooms. Every window in a tower shares its wall's two colours, so a
-    /// whole floor is one run however many people are awake.
-    fn windows(&self, f: &mut Frame, view: &View, time: f32) {
-        const ROOMS: [char; 6] = ['▘', '▝', '▖', '▗', '▚', '▞'];
+    /// Which cells are windows, and of which building, for the size on screen.
+    fn survey(&mut self, f: &Frame, view: &View) {
+        self.rooms.clear();
         for (index, tower) in self.towers.iter().enumerate() {
             let (from, to) = (
                 view.col(tower.left).ceil() as i32,
@@ -251,32 +357,141 @@ impl Liberty {
                 view.row(tower.top).ceil() as i32,
                 view.row(SHORE - 0.9) as i32,
             );
-            let level = self.levels[index % self.levels.len()];
-            let awake = if tower.near { 3 } else { 4 };
-            for y in top + 1..bottom {
-                // Sound climbs the building floor by floor.
-                let height = (bottom - y) as f32 / (bottom - top).max(1) as f32;
-                let playing = level > 0.06 && height < level * 1.25;
-                let ink = tone(LAMP, if playing { 1.0 } else { 0.74 });
-                for x in from + 1..to - 1 {
+            // Windows stand in straight columns, closer together on some fronts.
+            let every = 2 + (tower.key >> 13 & 1) as i32 * i32::from(to - from > 9);
+            let floors = 1 + (tower.key >> 15 & 3 == 0) as i32;
+            for y in (top + 1..bottom).filter(|y| (y - top) % floors == 0) {
+                for x in (from + 1..to - 1).filter(|x| (x - from) % every == 1) {
                     // Buildings in front hide the ones behind.
                     let hidden = !tower.near
                         && self.towers.iter().any(|other| {
                             other.near
                                 && x as f32 + 1.0 > view.col(other.left)
                                 && (x as f32) < view.col(other.right)
-                                && y as f32 + 1.0 > view.row(other.top)
+                                && y as f32 + 1.0 > view.row(other.top - 3.6)
                         });
-                    let key = hash(tower.key ^ (x * 131 + y * 7919) as u32);
-                    // Now and then somebody gets up or goes to bed.
-                    let shift = (time * 0.05 + (key >> 8 & 255) as f32 / 255.0) as u32;
-                    let on = hash(key ^ shift) % 10 < if playing { 7 } else { awake };
-                    let wall = f.cell(x, y).and_then(|cell| cell.flat());
-                    if on && !hidden && wall.is_some() && x < view.w {
-                        f.over(x, y, ROOMS[key as usize % ROOMS.len()], ink);
+                    let wall = f.cell(x, y).is_some_and(|cell| cell.flat().is_some());
+                    if wall && !hidden && (0..view.w).contains(&x) && y >= 0 {
+                        let height = (bottom - y) as f32 / (bottom - top).max(1) as f32;
+                        self.rooms.push((x, y, index, height));
                     }
                 }
             }
+        }
+    }
+
+    /// Lit rooms. Every window in a tower shares its wall's two colours, so a
+    /// whole floor is one run however many people are awake.
+    fn windows(&self, f: &mut Frame, time: f32) {
+        for &(x, y, index, height) in &self.rooms {
+            let tower = &self.towers[index];
+            let level = self.levels[index % self.levels.len()];
+            // Sound climbs the building floor by floor.
+            let playing = level > 0.06 && height < level * 1.25;
+            let key = hash(tower.key ^ (x * 131 + y * 7919) as u32);
+            // Now and then somebody gets up or goes to bed, and some floors are
+            // all lit because nobody in an office turns anything off.
+            let shift = (time * 0.05 + (key >> 8 & 255) as f32 / 255.0) as u32;
+            let office = hash(tower.key ^ (y as u32 * 977)) % 9 == 0;
+            let awake = if tower.near { 4 } else { 5 };
+            let on = office || hash(key ^ shift) % 10 < if playing { 9 } else { awake };
+            if on {
+                let light = if playing {
+                    1.0
+                } else if tower.near {
+                    0.78
+                } else {
+                    0.62
+                };
+                f.over(x, y, if tower.near { '▖' } else { '▘' }, tone(LAMP, light));
+            }
+        }
+        // Warning lights on the masts breathe in turn.
+        for (i, tip) in self.towers.iter().filter_map(Tower::tip).enumerate() {
+            let view = self.seen.as_ref();
+            let glow = (time * 1.7 + i as f32 * 1.3).sin();
+            if let Some(view) = view.filter(|_| glow > 0.1) {
+                let (x, y) = (view.col(tip.0) as i32, view.row(tip.1) as i32);
+                f.over(x, y, '▪', tone(RED, 0.55 + glow * 0.45));
+            }
+        }
+    }
+
+    /// Traffic and a lit train on the bridge, and a ferry on its way across.
+    fn traffic(&self, f: &mut Frame, view: &View, time: f32) {
+        let deck = |x: f32| 6.0 + (x + 40.0) * 0.03;
+        let edge = view.left();
+        for car in 0..9 {
+            let key = hash(car * 41 + 9);
+            let unit = |shift: u32| (key >> shift & 255) as f32 / 255.0;
+            let span = -32.0 - edge + 4.0;
+            let way = if car % 2 == 0 { 1.0 } else { -1.0 };
+            let along = (unit(0) + way * time * (0.045 + unit(8) * 0.03)).rem_euclid(1.0);
+            let x = edge - 2.0 + along * span;
+            let (col, row) = (view.col(x) as i32, view.row(deck(x) - 1.9) as i32);
+            if x < -35.0 {
+                // White lights coming in, red ones going home.
+                let ink = if way > 0.0 {
+                    tone(6, 0.95)
+                } else {
+                    tone(RED, 0.8)
+                };
+                f.over(col, row, if view.unit > 1.0 { '▂' } else { '·' }, ink);
+            }
+        }
+        // The train runs under the road, all its windows lit.
+        let trip = (time / 23.0).fract();
+        let front = edge - 6.0 + trip * 2.6 * (-32.0 - edge);
+        let train = |p: Point| {
+            let y = deck(p.0) + 2.9;
+            let (from, to) = (front - 34.0, front);
+            slab(p, ((from + to) * 0.5, y), (17.0, 1.35), 0.4).max(p.0 + 34.6)
+        };
+        if front - 34.0 < -34.0 {
+            let area = (front - 36.0, 4.0, front.min(-34.0) + 2.0, 13.0);
+            stamp(f, view, area, train, |_| tone(3, 0.30));
+            for col in view.col(front - 33.0) as i32..view.col(front) as i32 {
+                let x = view.local(col as f32 + 0.5, 0.0).0;
+                let seat = (x - front).rem_euclid(8.4);
+                if x < -35.5 && seat > 1.2 && seat < 7.2 {
+                    f.over(col, view.row(deck(x) + 2.6) as i32, '▄', tone(LAMP, 0.95));
+                }
+            }
+        }
+        // The ferry takes its time.
+        let x = ((time * 1.9 + 60.0).rem_euclid(-edge * 2.0 + 40.0)) + edge - 20.0;
+        let y = 24.0 + (time * 0.9).sin() * 0.35;
+        let hull = |p: Point| {
+            let q = (p.0 - x, p.1 - y);
+            polygon(q, &[(-10.5, -0.6), (10.5, -0.6), (8.6, 2.0), (-8.6, 2.0)])
+        };
+        let decks = |p: Point| {
+            let q = (p.0 - x, p.1 - y);
+            slab(q, (0.0, -2.0), (8.6, 1.5), 0.2)
+                .min(slab(q, (0.4, -4.6), (5.8, 1.2), 0.2))
+                .min(slab(q, (-2.0, -7.0), (1.1, 1.6), 0.1))
+        };
+        let area = (x - 12.0, y - 10.0, x + 12.0, y + 3.0);
+        stamp(f, view, area, decks, |_| tone(2, 0.55));
+        stamp(f, view, area, hull, |_| tone(2, 0.10));
+        for (dy, wide) in [(-2.0, 7.6), (-4.6, 4.8)] {
+            let row = view.row(y + dy) as i32;
+            for col in view.col(x - wide) as i32..view.col(x + wide) as i32 {
+                if (col - view.col(x) as i32) % 2 == 0 {
+                    f.over(col, row, '▖', tone(LAMP, 0.95));
+                }
+            }
+        }
+        // Steam from the cup.
+        for i in 0..3 {
+            let age = (time * 0.33 + i as f32 / 3.0).fract();
+            let at = (
+                53.0 + (time * 0.9 + i as f32 * 2.0 + age * 4.0).sin() * (0.6 + age * 1.6),
+                -25.6 - age * 6.0,
+            );
+            let puff = |p: Point| disc(p, at, 0.7 + age * 0.9);
+            let area = (at.0 - 2.4, at.1 - 2.4, at.0 + 2.4, at.1 + 2.4);
+            stamp(f, view, area, puff, |_| tone(3, 0.52 - age * 0.34));
         }
     }
 
@@ -309,28 +524,44 @@ impl Liberty {
     fn helicopter(&self, f: &mut Frame, view: &View, time: f32) {
         let (x, y) = self.craft;
         let way = if self.aim.0 < x { -1.0 } else { 1.0 };
+        let local = |p: Point| ((p.0 - x) * way, p.1 - y);
         let body = |p: Point| {
-            let q = ((p.0 - x) * way, p.1 - y);
-            let cabin = ((q.0 - 0.6) / 3.4).hypot(q.1 / 1.9) * 1.9 - 1.9;
-            let tail = segment(q, (-1.5, -0.4), (-8.6, -1.0)) - 0.5;
-            let fin = segment(q, (-8.6, -1.0), (-9.6, -3.2)) - 0.45;
-            let skid = segment(q, (-2.2, 2.9), (3.2, 2.9)) - 0.28;
-            cabin.min(tail).min(fin).min(skid)
+            let q = local(p);
+            let cabin = cabin(q);
+            let tail = polygon(
+                q,
+                &[(-2.0, -1.6), (-11.0, -1.2), (-11.0, -0.4), (-2.0, 1.2)],
+            );
+            let fin = polygon(
+                q,
+                &[(-10.0, -1.0), (-12.4, -4.2), (-11.2, -4.2), (-8.6, -1.0)],
+            );
+            let mast = segment(q, (0.4, -2.4), (0.4, -3.6)) - 0.5;
+            let skid = segment(q, (-3.0, 3.6), (4.4, 3.6)) - 0.26;
+            let strut =
+                segment(q, (-1.6, 1.8), (-2.0, 3.6)).min(segment(q, (2.0, 1.8), (2.6, 3.6))) - 0.24;
+            cabin.min(tail).min(fin).min(mast).min(skid).min(strut)
         };
-        let area = (x - 12.0, y - 5.0, x + 12.0, y + 5.0);
+        let area = (x - 14.0, y - 6.0, x + 14.0, y + 6.0);
         stamp(f, view, area, body, |p| {
-            tone(2, if p.1 < y - 0.4 { 0.55 } else { 0.10 })
+            let q = local(p);
+            if q.0 > 1.2 && q.1 < 0.2 && q.1 > -1.8 {
+                // The glass of the cockpit.
+                tone(3, 0.90)
+            } else {
+                tone(3, if q.1 < -0.6 { 0.44 } else { 0.24 })
+            }
         });
         // The rotor is a blur that flickers between two lengths.
         let wide = if (time * 30.0) as i32 % 2 == 0 {
-            8.0
+            10.0
         } else {
-            5.0
+            6.5
         };
-        let rotor = |p: Point| segment(p, (x - wide, y - 2.9), (x + wide, y - 2.9)) - 0.28;
+        let rotor = |p: Point| segment(p, (x - wide, y - 4.0), (x + wide, y - 4.0)) - 0.28;
         stamp(f, view, area, rotor, |_| tone(3, 0.9));
         if (time * 1.6).fract() < 0.28 {
-            let lamp = |p: Point| disc(p, (x - way * 9.0, y - 0.6), 0.9);
+            let lamp = |p: Point| disc(p, (x - way * 11.0, y - 0.8), 0.9);
             stamp(f, view, area, lamp, |_| tone(RED, 1.0));
         }
     }
@@ -392,7 +623,11 @@ impl Piece for Liberty {
     fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
         let view = View::of(f);
         let towers = &self.towers;
-        self.dark.show(f, &view, |p| city(p, towers, false));
+        if self.dark.show(f, &view, |p| city(p, towers, false)) {
+            self.seen = Some(view);
+            self.survey(f, &view);
+        }
+        let towers = &self.towers;
         self.lit.prepare(&view, |p| city(p, towers, true));
 
         let t = ctx.time;
@@ -403,7 +638,7 @@ impl Piece for Liberty {
         let heat = f32::from(u8::from(self.wanted > 0.0));
         self.sirens = ease(self.sirens, heat, 3.0, ctx.dt);
         for (i, level) in self.levels.iter_mut().enumerate() {
-            let heard = ctx.audio.bands[i * 3];
+            let heard = ctx.audio.bands[i * (BANDS / 10)];
             let rate = if heard > *level { 20.0 } else { 4.5 };
             *level = ease(*level, heard, rate, ctx.dt);
         }
@@ -434,8 +669,9 @@ impl Piece for Liberty {
             let spot = (along - long).hypot(across);
             along > 1.5 && along < long && across < 0.6 + along * 0.115 || spot < 0.6 + long * 0.115
         });
-        self.windows(f, &view, t);
+        self.windows(f, t);
         self.river(f, &view, ctx);
+        self.traffic(f, &view, t);
         self.chase(f, &view, t);
         self.helicopter(f, &view, t);
 
