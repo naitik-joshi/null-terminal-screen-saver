@@ -707,25 +707,9 @@ impl Raster {
         self.dots.resize((self.w * self.h) as usize, INK);
     }
 
-    pub fn dot(&mut self, x: i32, y: i32, ink: Ink) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.dots[(y * self.w + x) as usize] = ink;
-        }
-    }
-
     /// Every dot in reading order, for shapes that cover the screen.
     pub fn dots(&mut self) -> &mut [Ink] {
         &mut self.dots
-    }
-
-    /// A stroke between two points, with a colour for each place along it.
-    pub fn line(&mut self, a: Point, b: Point, ink: impl Fn(f32) -> Ink) {
-        let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().min(4_096.0);
-        for step in 0..=steps as i32 {
-            let t = step as f32 / steps.max(1.0);
-            let (x, y) = (lerp(a.0, b.0, t), lerp(a.1, b.1, t));
-            self.dot(x.floor() as i32, y.floor() as i32, ink(t));
-        }
     }
 
     /// Put the drawing on screen. Empty dots show whatever is there already.
@@ -833,7 +817,7 @@ impl Sparks {
         }
     }
 
-    /// Throw one in a random direction within `spread` of a turn around `aim`.
+    /// Throw many at once, in every direction.
     pub fn burst(&mut self, at: Point, count: usize, speed: f32, life: f32) {
         for _ in 0..count {
             let seed = hash(self.thrown.wrapping_mul(2_654_435_761));
@@ -856,8 +840,12 @@ impl Sparks {
         self.list.retain(|spark| spark.age < spark.life);
     }
 
+    /// Draw them all. Against something already bright they do not show.
     pub fn draw(&self, f: &mut Frame, ink: impl Fn(&Spark) -> Ink) {
         for spark in &self.list {
+            if f.lit(spark.at.0.floor() as i32, (spark.at.1 * 0.5).floor() as i32) {
+                continue;
+            }
             let ink = ink(spark);
             if ink != INK {
                 f.speck(
@@ -873,8 +861,9 @@ impl Sparks {
         self.list.clear();
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+    /// For anything that steers them besides speed and gravity.
+    pub fn each(&mut self) -> impl Iterator<Item = &mut Spark> {
+        self.list.iter_mut()
     }
 }
 
@@ -985,7 +974,7 @@ mod tests {
         sparks.draw(&mut frame, |_| shade(0, 1.0));
         assert!(frame.occupied() > 8);
         (0..60).for_each(|_| sparks.fly(0.05, 9.0, 0.5));
-        assert!(sparks.is_empty());
+        assert_eq!(sparks.each().count(), 0);
     }
 
     #[test]
