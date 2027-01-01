@@ -224,6 +224,8 @@ pub struct Colors {
     alike: Vec<u64>,
     /// Pairs close enough that the change can wait a frame or two.
     faint: Vec<u64>,
+    /// How bright each slot is.
+    luma: Vec<u32>,
     pub background: Vec<u8>,
 }
 
@@ -651,12 +653,14 @@ impl Colors {
                 faint[bit / 64] |= u64::from(close) << (bit % 64);
             }
         }
+        let luma = |&(r, g, b): &Rgb| u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b);
         Self {
             keys,
             foreground,
             papers,
             alike,
             faint,
+            luma: rgb.iter().map(luma).collect(),
             background: sgr(background, true),
         }
     }
@@ -668,6 +672,10 @@ impl Colors {
     /// Whether this terminal can show colour behind a glyph at all.
     pub fn painted(&self) -> bool {
         !self.papers[1].is_empty()
+    }
+
+    pub fn darker(&self, a: Ink, b: Ink) -> bool {
+        self.luma[usize::from(a)] < self.luma[usize::from(b)]
     }
 
     /// Whether repainting one slot as the other would go unnoticed.

@@ -965,6 +965,15 @@ impl Renderer {
         Ok(bytes)
     }
 
+    /// A cell as the terminal was sent it, which is not always quite the one
+    /// the scene asked for.
+    #[cfg(test)]
+    pub fn sent(&self, x: i32, y: i32, colors: &Colors) -> Option<Cell> {
+        let cell = self.previous.cell(x, y)?;
+        let (glyph, (ink, paper)) = rendition(cell, (INK, INK), colors);
+        Some(Cell { glyph, ink, paper })
+    }
+
     /// Colour runs in each row on screen, to see where a scene spends them.
     #[cfg(test)]
     pub fn runs(&self) -> Vec<usize> {
@@ -1062,7 +1071,7 @@ impl Renderer {
             }
             settle(wanted, prev, colors, &mut target);
             if colors.painted() {
-                weave(&mut target, colors.key(VOID));
+                seal(&mut target, colors);
             }
             let next = target.as_slice();
             let mut first = w;
@@ -1266,82 +1275,49 @@ fn settle(wanted: &[Cell], shown: &[Cell], colors: &Colors, target: &mut Vec<Cel
     }
 }
 
-/// Terminals pay for every change of style along a row, and a style holds two
-/// colours. So split the row into the longest strips that need only two and
-/// write each strip in one style: spaces show one colour, full blocks the
-/// other, and the glyphs between them show both. Folds in cloth, lit windows or
-/// a starry row all become single runs without changing what anyone sees. `void`
-/// is the slot whose code paints the backdrop's colour as a foreground.
-fn weave(row: &mut [Cell], void: Ink) {
+/// Terminals round the height of a row up to whole pixels, so a block glyph can
+/// stop a pixel short of the top of its cell and let its paper through there. On
+/// a flat area that is a hairline right across the picture. So flat cells are
+/// always paper, never a full block, and every other glyph is turned round until
+/// its paper is the colour along its upper edge. Where two colours meet there,
+/// the darker one is the paper, because a dark nick is the harder one to see.
+fn seal(row: &mut [Cell], colors: &Colors) {
+    let void = colors.key(VOID);
     let plain = |ink: Ink| if ink == VOID || ink == void { INK } else { ink };
-    // A glyph in the colour of its own paper is as flat as a space.
-    let flat_of = |cell: Cell| {
-        let unseen = plain(cell.ink) == plain(cell.paper);
-        cell.flat().or(unseen.then_some(cell.paper)).map(plain)
-    };
-    let used = row.iter().rposition(|cell| *cell != BLANK);
-    let row = &mut row[..used.map_or(0, |last| last + 1)];
-    let mut start = 0;
-    let mut carried = INK;
-    while start < row.len() {
-        let mut pair = [None; 2];
-        let mut fixed: Option<(Ink, Ink)> = None;
-        let mut flats = [0; 2];
-        let mut end = start;
-        while let Some(&cell) = row.get(end) {
-            let flat = flat_of(cell);
-            let (a, b) = flat.map_or((plain(cell.ink), plain(cell.paper)), |ink| (ink, ink));
-            let mut next = pair;
-            let fits = [a, b].into_iter().all(|ink| {
-                if next.contains(&Some(ink)) {
-                    return true;
-                }
-                let free = next.iter().position(Option::is_none);
-                free.map(|slot| next[slot] = Some(ink)).is_some()
-            });
-            let bound = flat.is_none() && cell.inverse().is_none();
-            if !fits || bound && fixed.is_some_and(|style| style != (a, b)) {
-                break;
-            }
-            pair = next;
-            if bound {
-                fixed = Some((a, b));
-            }
-            if let Some(ink) = flat {
-                flats[usize::from(pair[0] != Some(ink))] += 1;
-            }
-            end += 1;
-        }
-        let (ink, paper) = match (fixed, pair) {
-            (Some(style), _) => style,
-            (None, [Some(only), None]) => (carried, only),
-            // Spaces are the safer way to fill a cell, so most cells get them.
-            (None, [Some(a), Some(b)]) if flats[0] > flats[1] => (b, a),
-            (None, [Some(a), Some(b)]) => (a, b),
-            _ => (INK, INK),
+    // The backdrop can be a foreground too, under its own name.
+    let front = |ink: Ink| if plain(ink) == INK { void } else { ink };
+    for cell in row {
+        let (ink, paper) = (plain(cell.ink), plain(cell.paper));
+        let swapped = |glyph: char| Cell {
+            glyph,
+            ink: front(paper),
+            paper: ink,
         };
-        let single = pair[1].is_none();
-        // The backdrop can be a foreground too, under its own name.
-        let front = if ink == INK && !single { void } else { ink };
-        for cell in &mut row[start..end] {
-            let glyph = match flat_of(*cell) {
-                Some(flat) if flat == paper => ' ',
-                Some(_) => '█',
-                None if plain(cell.ink) == ink => cell.glyph,
-                None => cell.inverse().unwrap_or(cell.glyph),
-            };
-            *cell = if single && paper == INK {
-                BLANK
-            } else {
-                Cell {
-                    glyph,
-                    ink: front,
-                    paper,
-                }
-            };
+        if cell.quarters().is_none() {
+            // Nothing covers the right quarter alone, so this one rounds down.
+            if cell.glyph == '▊' && colors.darker(ink, paper) {
+                *cell = swapped('▐');
+            }
+            continue;
         }
-        carried = front;
-        start = end.max(start + 1);
+        if let Some(only) = cell.flat().or((ink == paper).then_some(ink)) {
+            *cell = Cell::solid(plain(only));
+            continue;
+        }
+        let [left, right, ..] = cell.quarters().unwrap_or_default().map(plain);
+        let above = if left == right || colors.darker(left, right) {
+            left
+        } else {
+            right
+        };
+        *cell = match cell.inverse() {
+            Some(glyph) if above == ink => swapped(glyph),
+            _ => Cell {
+                ink: front(ink),
+                paper,
+                ..*cell
+            },
+        };
     }
 }
 
@@ -1414,18 +1390,6 @@ mod tests {
         let mut renderer = Renderer::new(35, 15);
         renderer.sync = false;
         let colors = palette(Palette::Amber, ColorMode::Basic);
-        // The first draw joins both letters into one run, spaces included.
-        renderer.encode(&frame, &colors);
-        assert!(
-            renderer
-                .bytes
-                .windows(18)
-                .any(|bytes| bytes == b"a                b")
-        );
-        // After that only the letters change, and the cursor skips the gap.
-        frame.put(1, 11, 'c', ink);
-        frame.put(18, 11, 'd', ink);
-        renderer.bytes.clear();
         renderer.encode(&frame, &colors);
         assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
     }
@@ -1493,7 +1457,20 @@ mod tests {
         frame.set(0, 0, shape(3, upper, lower));
         frame.put(1, 0, 'A', upper);
         renderer.encode(&frame, &colors);
-        let restore = ["▀".as_bytes(), colors.background.as_slice(), b"A"].concat();
+        // The half that touches the upper edge is the paper.
+        let restore = [
+            "▄".as_bytes(),
+            colors.foreground(upper),
+            colors.background.as_slice(),
+        ];
+        let joined = [
+            &restore[1][..restore[1].len() - 1],
+            b";",
+            &restore[2][2..],
+            b"A",
+        ]
+        .concat();
+        let restore = [restore[0], &joined].concat();
         assert!(renderer.bytes.ends_with(&restore));
         assert_eq!(renderer.last_color.1, INK);
     }
@@ -1640,6 +1617,9 @@ mod tests {
                 renderer.bytes.clear();
                 renderer.encode(&frame, &colors);
                 glass.read(&renderer.bytes);
+                // It would leave a hairline wherever rows are rounded up.
+                let solid = glass.cells.iter().any(|&(glyph, ..)| glyph == '█');
+                assert!(!solid, "{mode:?} {:?} sent a full block", config.scene);
                 for (i, (cell, &(glyph, ink, paper))) in
                     renderer.previous.cells.iter().zip(&glass.cells).enumerate()
                 {
@@ -1675,59 +1655,29 @@ mod tests {
     }
 
     #[test]
-    fn strips_keep_every_cell_looking_the_same() {
-        let inks = [shade(0, 1.0), shade(1, 0.5), shade(2, 1.0), INK];
-        let glyphs = [' ', '█', '▀', '▄', '▌', '▐', '▚', '▞', '▛', '▗', 'A', '·'];
-        let look = |cell: Cell| {
-            let plain = |ink: Ink| if ink == VOID { INK } else { ink };
-            match cell.quarters() {
-                Some(quarters) => (' ', quarters.map(plain)),
-                None if plain(cell.ink) == plain(cell.paper) => (' ', [plain(cell.ink); 4]),
-                None => (
-                    cell.glyph,
-                    [cell.ink, cell.ink, cell.paper, cell.paper].map(plain),
-                ),
+    fn no_glyph_lets_a_line_through_along_its_upper_edge() {
+        let colors = palette(Palette::MochaDark, ColorMode::TrueColor);
+        let inks = [shade(0, 1.0), shade(1, 0.5), shade(2, 0.2), INK, VOID];
+        let plain = |ink: Ink| if ink == VOID { INK } else { ink };
+        for glyph in QUARTERS.into_iter().chain(['▎', '▊', '▃', 'A']) {
+            for (ink, paper) in inks.iter().flat_map(|&a| inks.map(|b| (a, b))) {
+                let before = Cell { glyph, ink, paper };
+                let mut row = [before];
+                seal(&mut row, &colors);
+                let [after] = row;
+                let Some(look) = before.quarters().map(|inks| inks.map(plain)) else {
+                    continue;
+                };
+                assert_eq!(after.quarters().unwrap().map(plain), look, "{before:?}");
+                if look == [look[0]; 4] {
+                    assert_eq!(after, Cell::solid(look[0]), "{before:?}");
+                } else if look[0] == look[1] {
+                    assert_eq!(after.paper, look[0], "{before:?} shows its ink's paper");
+                } else {
+                    assert!(!colors.darker(plain(after.ink), after.paper), "{before:?}");
+                }
             }
-        };
-        for seed in 0..400 {
-            let mut state = seed * 7919 + 13_u32;
-            let mut pick = |count: usize| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (state >> 16) as usize % count
-            };
-            // Few colours make long strips, many make short ones.
-            let (colors, shapes) = (pick(3) + 2, pick(11) + 2);
-            let mut row: Vec<Cell> = (0..60)
-                .map(|_| Cell {
-                    glyph: glyphs[pick(shapes)],
-                    ink: inks[pick(colors.min(3))],
-                    paper: inks[pick(colors)],
-                })
-                .collect();
-            let before: Vec<_> = row.iter().map(|&cell| look(cell)).collect();
-            weave(&mut row, VOID);
-            let after: Vec<_> = row.iter().map(|&cell| look(cell)).collect();
-            assert_eq!(before, after, "seed {seed}");
         }
-    }
-
-    #[test]
-    fn folds_of_two_colours_share_one_style() {
-        let (dark, light) = (shade(0, 0.5), shade(0, 1.0));
-        let mut row: Vec<Cell> = (0..80)
-            .map(|x| match x % 5 {
-                0 | 1 => Cell::solid(dark),
-                2 | 3 => Cell::solid(light),
-                _ => Cell {
-                    glyph: '▌',
-                    ink: dark,
-                    paper: light,
-                },
-            })
-            .collect();
-        weave(&mut row, VOID);
-        let style = |cell: &Cell| (cell.ink, cell.paper);
-        assert!(row.iter().all(|cell| style(cell) == style(&row[0])));
     }
 
     #[test]
