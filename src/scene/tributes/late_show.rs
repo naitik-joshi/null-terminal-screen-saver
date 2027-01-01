@@ -1,10 +1,10 @@
 //! For TV Girl. An old set left on in a dark room, showing pink and blue
-//! pictures late at night.
+//! pictures late at night to a cat who has seen them all before.
 
 use crate::{
     canvas::{
-        Picture, Point, Rgb, View, blend, disc, ease, hex, polygon, segment, slab, smooth, spline,
-        stamp,
+        Picture, Point, Rgb, View, blend, disc, ease, hex, noise, polygon, ramp, segment, slab,
+        smooth, spline, stamp,
     },
     scene::hash,
     terminal::{Cell, Frame, shape},
@@ -53,6 +53,67 @@ fn glass(p: Point) -> f32 {
     slab(p, SCREEN, GLASS, 7.0)
 }
 
+/// What else is in the room, just visible in the light of the picture.
+fn furniture(p: Point) -> Option<Rgb> {
+    let (x, y) = p;
+    let dim = |light: f32| Some(ramp(0x0c0a16, 0x54407c, light));
+    // Two prints on the wall: a low sun over water, and a long-stemmed flower.
+    let print = (x + 70.0, y + 12.0);
+    let frame = slab(print, (0.0, 0.0), (10.0, 13.0), 0.4);
+    if frame < 1.2 {
+        return if frame > 0.0 {
+            dim(0.62)
+        } else if disc(print, (0.0, -2.0), 5.6) < 0.0 && print.1 < 1.0 {
+            Some(hex(0x8a3c62))
+        } else if print.1 > 1.0 && (print.1 * 0.34).fract() > 0.5 {
+            Some(hex(0x2b3a86))
+        } else {
+            dim(if print.1 > 1.0 { 0.22 } else { 0.36 })
+        };
+    }
+    // A shelf with a few paperbacks, a vase, and a plant that is doing fine.
+    if slab(p, (70.0, 2.0), (17.0, 0.8), 0.2) < 0.0 {
+        return Some(hex(0x5a4038));
+    }
+    if (53.5..68.0).contains(&x) && y < 1.2 {
+        let book = (x / 2.4).floor();
+        let key = hash(book as i32 as u32 ^ 0x19);
+        if y > -9.0 - (key % 4) as f32 {
+            let covers = [0x2b3a86, 0x6b2350, 0x3b2a4a, 0x5a4038, 0x25204a];
+            return Some(hex(covers[(key >> 5) as usize % covers.len()]));
+        }
+    }
+    let pot = polygon(p, &[(74.0, -5.0), (82.0, -5.0), (80.6, 1.4), (75.4, 1.4)]);
+    if pot < 0.0 {
+        return Some(hex(if y < -3.6 { 0x8a5f4c } else { 0x5a4038 }));
+    }
+    let leaf = [
+        ((78.0, -5.0), (71.0, -14.0)),
+        ((78.0, -5.0), (75.6, -18.0)),
+        ((78.0, -5.0), (81.0, -17.0)),
+        ((78.0, -5.0), (86.0, -12.0)),
+    ]
+    .map(|(a, b)| {
+        let along = ((x - a.0).hypot(y - a.1) / 13.0).clamp(0.0, 1.0);
+        segment(p, a, b) - 1.5 * (along * std::f32::consts::PI).sin().max(0.1)
+    });
+    if leaf.into_iter().fold(f32::MAX, f32::min) < 0.0 {
+        return Some(hex(if x < 78.0 { 0x3d4a8c } else { 0x2a3468 }));
+    }
+    // A video recorder on the floor, whose clock nobody ever set.
+    let deck = slab(p, (-6.0, 34.6), (19.0, 2.5), 0.5);
+    if deck < 0.0 {
+        return Some(hex(if y < 33.0 {
+            0x4a3a52
+        } else if slab(p, (-14.0, 34.4), (8.0, 0.9), 0.2) < 0.0 {
+            0x0c0a16
+        } else {
+            0x241a30
+        }));
+    }
+    None
+}
+
 fn set(p: Point) -> Rgb {
     let mut color = blend(hex(0x0c0a16), hex(0x171129), smooth(-40.0, 30.0, p.1));
     // The picture throws its colour on the wall and the floor.
@@ -74,6 +135,9 @@ fn set(p: Point) -> Rgb {
     if wire < 0.45 {
         color = hex(0x7d7391);
     }
+    if let Some(thing) = furniture(p) {
+        color = thing;
+    }
     let legs = segment(p, (-33.0, 28.0), (-37.0, 36.5)).min(segment(p, (33.0, 28.0), (37.0, 36.5)));
     if legs < 1.2 {
         color = hex(0x3b2a2c);
@@ -83,6 +147,11 @@ fn set(p: Point) -> Rgb {
         color = blend(hex(0x6d4f45), hex(0x3a2830), smooth(-28.0, 29.0, p.1));
         if body > -1.2 && p.1 < 0.0 {
             color = hex(0xb58a70);
+        }
+        // Veneer, with its grain running along it.
+        let knot = noise(p.0 * 0.05, p.1 * 0.16 + 4.0) * 8.0;
+        if (p.1 * 0.8 + knot).sin() > 0.72 {
+            color = blend(color, hex(0x3a2830), 0.42);
         }
         // Controls: two dials over a grille.
         for y in [-15.0, -3.0] {
@@ -199,12 +268,28 @@ fn smoker(p: Point) -> Rgb {
     if bob < 0.0 {
         color = hex(NIGHT);
     }
+    // Light from the sun on her hair, the fringe and the turn of the bob.
+    if bob < -1.2 && ((p.0 - 12.0).hypot(p.1 + 4.0) - 12.6).abs() < 0.75 && p.1 < -6.0 && p.0 < 15.0
+    {
+        color = hex(BLUE);
+    }
+    if bob < -0.8 && segment(p, (20.4, -6.0), (22.0, 5.0)) < 0.6 {
+        color = hex(BLUE);
+    }
+    if bob > 0.0 && polygon(p, &face) < -0.2 && (p.0 - 5.6).hypot((p.1 - 0.6) * 1.3) < 1.7 {
+        // A little colour in her cheek.
+        color = hex(0xb06ad0);
+    }
     if disc(p, (10.4, 9.6), 1.2) < 0.0 {
         color = hex(CREAM);
     }
     // A closed eye and a mouth.
-    if segment(p, (2.5, -4.6), (5.4, -4.2)) < 0.42 || segment(p, (-0.2, 2.5), (1.6, 2.7)) < 0.3 {
+    let lashes = segment(p, (2.3, -4.9), (5.8, -4.2)).min(segment(p, (2.3, -4.9), (1.2, -4.0)));
+    if lashes < 0.45 || segment(p, (2.0, -7.0), (5.6, -7.0)) < 0.36 {
         color = hex(NIGHT);
+    }
+    if polygon(p, &[(-0.9, 1.6), (1.9, 2.5), (-0.5, 3.6)]) < 0.2 {
+        color = hex(0xf2435f);
     }
     if segment(p, (-0.6, 2.6), (-8.2, 4.4)) < 0.5 {
         color = hex(if p.0 < -7.4 { 0xf2435f } else { CREAM });
@@ -304,6 +389,41 @@ impl LateShow {
         );
     }
 
+    /// The cat sits with its back to the room. Only its tail and ears move.
+    fn cat(f: &mut Frame, view: &View, t: f32) {
+        let at = |p: Point| (p.0 + 57.0, p.1 - 36.0);
+        let twitch = if (t * 0.31).fract() > 0.96 { 0.9 } else { 0.0 };
+        let body = |p: Point| {
+            let q = at(p);
+            let haunch = ((q.0 / 6.4).hypot((q.1 + 5.0) / 6.2) - 1.0) * 6.0;
+            let chest = ((q.0 - 0.9) / 4.3).hypot((q.1 + 11.0) / 6.4) * 4.3 - 4.3;
+            let head = ((q.0 - 1.8) / 4.1).hypot((q.1 + 19.0) / 3.5) * 3.5 - 3.5;
+            let ears = polygon(q, &[(-1.9, -20.4), (-2.3 - twitch, -25.6), (1.0, -22.0)])
+                .min(polygon(q, &[(2.6, -22.0), (5.5, -25.6), (5.6, -20.4)]));
+            haunch.min(chest).min(head).min(ears)
+        };
+        // The tail is a slow question mark along the floor.
+        let sway = (t * 1.3).sin();
+        let curl: [Point; 5] = [
+            (-3.0, -3.0),
+            (-9.0, -3.2),
+            (-13.6, -4.6 - sway * 0.8),
+            (-15.6 + sway * 0.6, -9.0 - sway * 1.2),
+            (-13.0 + sway * 2.0, -13.0 - sway * 1.0),
+        ];
+        let tail = |p: Point| {
+            let q = at(p);
+            let near = curl.windows(2).map(|pair| segment(q, pair[0], pair[1]));
+            near.fold(f32::MAX, f32::min) - 1.15
+        };
+        let area = (-75.0, 9.0, -48.0, 37.5);
+        stamp(f, view, area, tail, |_| tone(4, 0.02));
+        // The side toward the set catches its light.
+        stamp(f, view, area, body, |_| tone(7, 0.42));
+        let shade = |p: Point| body((p.0 + 1.3, p.1 - 0.5)).max(body(p));
+        stamp(f, view, area, shade, |_| tone(4, 0.06));
+    }
+
     /// A lit end flicked out of the window, turning as it falls.
     fn ember(&self, f: &mut Frame, view: &View, t: f32) {
         let age = t % 3.4;
@@ -371,6 +491,12 @@ impl Piece for LateShow {
     fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
         let view = View::of(f).inset(0.90, 3.4);
         self.room.show(f, &view, set);
+        // So slow a tail needs no more than a dozen poses a second.
+        Self::cat(f, &view, (ctx.time * 12.0).floor() / 12.0);
+        if view.unit > 0.8 && ctx.time.fract() < 0.55 {
+            let (x, y) = (view.col(5.0) as i32, view.row(34.6) as i32);
+            f.caption(x, y, "12:00", 5, tone(3, 0.95), ctx.config.ascii);
+        }
         self.channels[0].prepare(&view, smoker);
         self.channels[1].prepare(&view, window);
         self.channels[2].prepare(&view, blank);
