@@ -196,9 +196,11 @@ impl Spectrum {
     /// Bars that meet their reflection in still water. Bass stands in the middle
     /// and the highest notes at both ends.
     fn mirror(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
-        // A bar is the right half of one cell and the left half of the next, so
-        // bars and the gaps between them are all one style to the terminal.
-        let bars = ((f.w - 4) / 4).clamp(3, 72);
+        // Bars are stacks of lamps with a sliver of dark between them. Bars and
+        // gaps are then one style to the terminal, however many there are.
+        let wide = if f.w < 72 { 1 } else { 2 };
+        let pitch = wide + 1;
+        let bars = ((f.w - 4) / (pitch * 2)).clamp(3, 72);
         let middle = f.w / 2;
         let axis = (f.h as f32 * 0.66).floor() as i32;
         let room = (axis - 2).max(2) as f32;
@@ -206,7 +208,7 @@ impl Spectrum {
 
         // Behind the bars, the same music a little later and out of focus.
         for x in 0..f.w {
-            let place = ((x - middle) as f32 + 0.5).abs() / (bars * 2) as f32;
+            let place = ((x - middle) as f32 + 0.5).abs() / (bars * pitch) as f32;
             if place >= 1.0 {
                 continue;
             }
@@ -237,54 +239,34 @@ impl Spectrum {
         for bar in -bars..bars {
             let index = if bar < 0 { -1 - bar } else { bar };
             let place = (index as f32 + 0.5) / bars as f32;
-            let x = middle + bar * 2;
+            let x = middle + bar * pitch + i32::from(wide == 2);
             let across = x as f32 / f.w as f32;
             let push = self.push(across);
             let level = (self.level(place) + push).min(1.0);
             let height = (level * room).max(0.5);
             let tint = (place * 11.0).round() / 11.0;
             let light = |row: f32| 0.46 + 0.54 * ((axis as f32 - row) / room).min(1.0).sqrt();
-            let half = |f: &mut Frame, row: i32, ink: Ink, left: char, right: char| {
-                f.over(x, row, left, ink);
-                f.over(x + 1, row, right, ink);
+            let lamp = |f: &mut Frame, row: i32, ink: Ink, glyph: char| {
+                for x in x..x + wide {
+                    f.over(x, row, glyph, ink);
+                }
             };
             let (full, part) = (height.floor() as i32, height.fract());
             for up in 1..=full {
                 let row = axis - up;
-                half(
-                    f,
-                    row,
-                    color(ctx, tint, level, light(row as f32), 0),
-                    '▐',
-                    '▌',
-                );
+                lamp(f, row, color(ctx, tint, level, light(row as f32), 0), '▆');
             }
             let hit = amplitude(&self.hits, place);
             let tip = axis - full - 1;
-            if part > 0.25 {
+            if part > 0.2 {
                 let glow = (light(tip as f32) + hit).min(1.0);
-                let ink = color(ctx, tint, level, glow, 0);
-                if part > 0.75 {
-                    half(f, tip, ink, '▐', '▌');
-                } else {
-                    half(f, tip, ink, '▗', '▖');
-                }
+                let glyph = ['▁', '▂', '▃', '▄', '▅'][((part - 0.2) * 6.2) as usize];
+                lamp(f, tip, color(ctx, tint, level, glow, 0), glyph);
             }
             let hold = (amplitude(&self.peaks, place) + push).min(1.0) * room;
             if hold > height + 0.8 {
-                let row = axis as f32 - hold;
-                let (left, right) = if row.fract() < 0.5 {
-                    ('▝', '▘')
-                } else {
-                    ('▗', '▖')
-                };
-                half(
-                    f,
-                    row.floor() as i32,
-                    color(ctx, tint, level, 1.0, 4),
-                    left,
-                    right,
-                );
+                let row = (axis as f32 - hold).floor() as i32;
+                lamp(f, row, color(ctx, tint, level, 1.0, 4), '▂');
             }
             // The water gives back half the height and bends it from row to row.
             let deep = (height * 0.5).min(pool);
@@ -294,8 +276,9 @@ impl Spectrum {
                 let bend = (wave * down as f32 * 0.16 * (0.5 + self.beat)).round() as i32;
                 let ink = color(ctx, tint, level, 0.40 * fade * fade + 0.04, 1);
                 if down as f32 <= deep + 0.4 {
-                    f.over(x + bend, axis + down, '▐', ink);
-                    f.over(x + 1 + bend, axis + down, '▌', ink);
+                    for x in x + bend..x + bend + wide {
+                        f.over(x, axis + down, '▅', ink);
+                    }
                 }
             }
             if hit > 0.20 && ctx.dt > 0.0 && self.roll() < hit * ctx.dt * 9.0 {
@@ -306,7 +289,7 @@ impl Spectrum {
             }
         }
         self.sparks.fly(ctx.dt, 34.0, 0.9);
-        let reach = (bars * 2) as f32;
+        let reach = (bars * pitch) as f32;
         self.sparks.draw(f, |spark| {
             let place = (spark.at.0 - middle as f32).abs() / reach;
             color(ctx, place, 0.8, 1.0 - spark.age / spark.life * 0.7, 4)
