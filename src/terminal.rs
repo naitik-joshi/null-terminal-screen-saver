@@ -943,6 +943,7 @@ impl Renderer {
         Ok(true)
     }
 
+    #[cfg(unix)]
     pub fn in_flight(&self) -> bool {
         self.offset < self.bytes.len()
     }
