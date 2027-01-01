@@ -37,6 +37,8 @@ pub struct Information {
     battery: battery::Battery,
     weather_line: String,
     units: Option<(WeatherUnit, bool)>,
+    /// Drawn on its own and then laid over the scene.
+    sheet: Option<Frame>,
 }
 
 impl Information {
@@ -53,6 +55,7 @@ impl Information {
             weather_line: String::with_capacity(36),
             battery: battery::Battery::new(now),
             units: None,
+            sheet: None,
         }
     }
 
@@ -131,7 +134,20 @@ impl Information {
         true
     }
 
-    pub fn draw(&self, frame: &mut Frame, config: &Config, now: Instant) {
+    pub fn draw(&mut self, frame: &mut Frame, config: &Config, now: Instant) {
+        let fits = |sheet: &Frame| (sheet.w, sheet.h) == (frame.w, frame.h);
+        let mut sheet = self
+            .sheet
+            .take()
+            .filter(fits)
+            .unwrap_or_else(|| Frame::new(frame.w as u16, frame.h as u16));
+        sheet.clear();
+        self.compose(&mut sheet, config, now);
+        frame.overlay(&sheet);
+        self.sheet = Some(sheet);
+    }
+
+    fn compose(&self, frame: &mut Frame, config: &Config, now: Instant) {
         let has_clock = !self.time.is_empty();
         let (style, size) = clock::fit(config.clock_style, &self.time, frame.w, frame.h);
         let height = if has_clock { size.1 } else { 0 };
@@ -175,7 +191,6 @@ impl Information {
         let mut row = top;
         if has_clock {
             let x = align(size.0);
-            frame.erase(x, row, size.0, size.1);
             if style == ClockStyle::Analog {
                 clock::analog(frame, (x, row), (size.0, size.1 - 1), &self.hands, config);
                 frame.text(
@@ -203,7 +218,6 @@ impl Information {
         for text in meta.into_iter().filter(|text| !text.is_empty()) {
             let w = (text.chars().count() as i32).min(frame.w);
             let x = align(w);
-            frame.erase(x, row, w, 1);
             frame.text(x, row, text, w, shade(0, 0.79), config.ascii);
             row += 1;
         }
