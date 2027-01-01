@@ -1,9 +1,6 @@
 //! An artistic projection of an orbiting gas disk and two lensed images.
 use super::{SceneFrame, hash};
-use crate::{
-    terminal::Frame,
-    theme::{INK, Ink, light_of, shade},
-};
+use crate::{terminal::Frame, theme::shade};
 use std::f32::consts::TAU;
 
 const ASPECT: f32 = 1.94;
@@ -51,42 +48,32 @@ struct Light {
     flux: f32,
     radial: u8,
     sector: u8,
-    lane: u8,
 }
 
 impl Light {
-    fn new(radius: f32, azimuth: f32, flux: f32, lane: u8) -> Self {
+    fn new(radius: f32, azimuth: f32, flux: f32) -> Self {
         Self {
             flux,
             radial: ((radius - INNER) / (OUTER - INNER) * (RADII - 1) as f32)
                 .clamp(0.0, (RADII - 1) as f32) as u8,
             sector: ((azimuth / TAU + 1.0) * SECTORS as f32) as usize as u8,
-            lane,
         }
     }
 
-    fn ink(self, gas: &[u8], spin: &[f32; RADII], yaw: f32, strength: f32, treble: f32) -> Ink {
+    /// Brightness of this gas right now, as it turns through the baked texture.
+    fn level(self, gas: &[u8], spin: &[f32; RADII], yaw: f32, strength: f32, treble: f32) -> f32 {
         if self.flux == 0.0 {
-            return INK;
+            return 0.0;
         }
         let radial = self.radial as usize;
         let angle = spin[radial] + yaw;
         let sector = (angle as usize + self.sector as usize) & (SECTORS - 1);
         let offset = radial * SECTORS;
-        let a = gas[offset + sector] as f32;
-        let b = gas[offset + ((sector + 1) & (SECTORS - 1))] as f32;
+        let a = f32::from(gas[offset + sector]);
+        let b = f32::from(gas[offset + ((sector + 1) & (SECTORS - 1))]);
         let variation = (a + (b - a) * angle.fract()) / 255.0;
-        let level = self.flux
-            * (0.55 + variation * (0.58 + treble * 0.26) + strength * (0.14 + variation * 0.29));
-        if level < 0.052 {
-            return INK;
-        }
-        let lane = if level > 0.88 {
-            4
-        } else {
-            usize::from(self.lane)
-        };
-        shade(lane, level)
+        self.flux
+            * (0.55 + variation * (0.58 + treble * 0.26) + strength * (0.14 + variation * 0.29))
     }
 }
 
@@ -122,12 +109,7 @@ impl Sample {
                     * facing
                     * (0.14 + inner * 1.19 + shoulder * 0.25)
                     * (0.78 + 0.22 * (radius * 17.0 + planar_x * 1.4).cos());
-                light = Light::new(
-                    radius,
-                    z.atan2(planar_x),
-                    flux,
-                    if t < 0.49 { 0 } else { 1 },
-                );
+                light = Light::new(radius, z.atan2(planar_x), flux);
             }
         }
 
@@ -156,12 +138,7 @@ impl Sample {
                 let flux =
                     (crown * 0.49 + filament * 0.84 + diffuse * diffuse * 0.22) * face * side;
                 if flux > light.flux {
-                    light = Light::new(
-                        1.19 + d * 4.0,
-                        (-b.abs()).atan2(x),
-                        flux,
-                        if d < 0.14 { 0 } else { 2 },
-                    );
+                    light = Light::new(1.19 + d * 4.0, (-b.abs()).atan2(x), flux);
                 }
             }
         }
@@ -176,7 +153,7 @@ impl Sample {
                 * (0.90 - x * 0.13)
                 * (1.0 - tilt / 0.29);
             if flux > light.flux {
-                light = Light::new(INNER + r * 1.87, x * 0.92 + height * 0.58, flux, 0);
+                light = Light::new(INNER + r * 1.87, x * 0.92 + height * 0.58, flux);
             }
         }
         Sample { light, shadow }
@@ -186,7 +163,7 @@ impl Sample {
 struct Tile {
     x: i32,
     y: i32,
-    pixels: [Sample; 2],
+    pixels: [Sample; 4],
 }
 
 struct Gas {
@@ -256,7 +233,8 @@ pub(super) struct Singularity {
     projection: Camera,
     grid: (i32, i32),
     tiles: Vec<Tile>,
-    inks: Vec<[Ink; 2]>,
+    /// Seconds since a click sent something over the edge.
+    flare: Option<f32>,
     gas: Gas,
     motes: Vec<Mote>,
 }
@@ -273,14 +251,12 @@ impl Singularity {
         let resized = self.grid != size;
         if resized {
             self.camera.tilt = self.camera.tilt.max(0.125);
-            self.inks.clear();
-            self.inks.resize((f.w * f.h) as usize, [0; 2]);
         }
         self.camera.advance(ctx, f.w, f.h);
 
         let reproject = resized
-            || (self.projection.tilt - self.camera.tilt).abs() * radius > 0.071
-            || (self.projection.roll - self.camera.roll).abs() * radius > 0.055;
+            || (self.projection.tilt - self.camera.tilt).abs() * radius > 0.05
+            || (self.projection.roll - self.camera.roll).abs() * radius > 0.04;
         if reproject {
             self.grid = size;
             self.projection = self.camera;
@@ -297,12 +273,17 @@ impl Singularity {
             let right = ((cx + aspect_radius * 4.12).ceil() as i32).min(f.w);
             for y in 0..f.h {
                 for x in left..right {
-                    let sx = (x as f32 - cx) / aspect_radius;
-                    let pixel = |offset| {
-                        let sy = (y as f32 + offset - cy) / radius;
+                    let pixel = |across: f32, down: f32| {
+                        let sx = (x as f32 + across - cx) / aspect_radius;
+                        let sy = (y as f32 + down - cy) / radius;
                         Sample::project(sx * cos + sy * sin, sy * cos - sx * sin, camera.tilt)
                     };
-                    let pixels = [pixel(-0.25), pixel(0.25)];
+                    let pixels = [
+                        pixel(-0.25, -0.25),
+                        pixel(0.25, -0.25),
+                        pixel(-0.25, 0.25),
+                        pixel(0.25, 0.25),
+                    ];
                     if pixels.iter().any(|p| p.shadow || p.light.flux > 0.036) {
                         self.tiles.push(Tile { x, y, pixels });
                     }
@@ -330,12 +311,11 @@ impl Singularity {
             let x = (px + u * aspect_radius * deflection).round() as i32;
             let y = (py + v * radius * deflection).round() as i32;
             let glyph = if !ctx.config.ascii && i % 9 == 0 && light > 0.78 {
-                '✦'
+                '•'
             } else {
                 '.'
             };
-            let glow = 0.07 + depth * 0.37 + deflection * 0.75 * light;
-            f.put(x, y, glyph, shade(if i % 6 == 0 { 4 } else { 3 }, glow));
+            f.put(x, y, glyph, super::cosmic::star_tone(y));
         }
         if self.motes.is_empty() {
             self.motes.extend((0..MOTES).map(Mote::from_index));
@@ -363,39 +343,32 @@ impl Singularity {
             );
         }
 
-        for &Tile {
-            x,
-            y,
-            pixels: [upper, lower],
-        } in &self.tiles
-        {
-            let last = &mut self.inks[(y * f.w + x) as usize];
-            let paint = |pixel: Sample| {
-                pixel.light.ink(
+        // A click drops matter in. The flash starts at the rim and runs outward.
+        if ctx.click.is_some() {
+            self.flare = Some(0.0);
+        }
+        self.flare = self.flare.map(|age| age + ctx.dt).filter(|age| *age < 1.5);
+        let surge = |light: Light| {
+            self.flare.map_or(0.0, |age| {
+                let front = f32::from(light.radial) / RADII as f32 - age * 0.95 + 0.08;
+                (-front * front * 40.0).exp() * (1.5 - age) * 0.9
+            })
+        };
+        for &Tile { x, y, pixels } in &self.tiles {
+            let light = pixels.map(|pixel| {
+                let level = pixel.light.level(
                     &self.gas.texture,
                     &self.gas.spin,
                     yaw,
                     strength,
                     ctx.audio.treble,
-                )
-            };
-            let a = paint(upper);
-            let b = paint(lower);
-            *last = [a, b];
-            if a == INK && b == INK && !(upper.shadow || lower.shadow) {
-                continue;
+                );
+                (level * (1.0 + surge(pixel.light))).powf(0.86)
+            });
+            if pixels.iter().any(|pixel| pixel.shadow) {
+                f.erase(x, y, 1, 1);
             }
-            if ctx.config.ascii {
-                let ink = if a != INK { a } else { b };
-                let ch = if ink == INK {
-                    ' '
-                } else {
-                    b".,:;+=oxO#%@"[(light_of(ink) * 11.0) as usize] as char
-                };
-                f.put(x, y, ch, ink);
-            } else {
-                f.halves(x, y, a, b);
-            }
+            f.glow(x, y, light);
         }
     }
 }
