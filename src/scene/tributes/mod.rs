@@ -5,6 +5,7 @@
 mod curtain;
 mod late_show;
 mod leviathan;
+mod liberty;
 mod mask;
 mod prism;
 mod vinyl;
@@ -45,6 +46,7 @@ impl Exhibit {
             Self::Record(Record::LateShow) => late_show::scheme(),
             Self::Record(Record::Curtain) => curtain::scheme(),
             Self::World(World::Leviathan) => leviathan::scheme(),
+            Self::World(World::Liberty) => liberty::scheme(),
             _ => prism::scheme(),
         }
     }
@@ -58,6 +60,7 @@ impl Exhibit {
             Self::Record(Record::LateShow) => Box::new(late_show::LateShow::new(&scheme)),
             Self::Record(Record::Curtain) => Box::new(curtain::Curtain::new(&scheme)),
             Self::World(World::Leviathan) => Box::new(leviathan::Leviathan::new(&scheme)),
+            Self::World(World::Liberty) => Box::new(liberty::Liberty::new(&scheme)),
             _ => Box::new(prism::Prism::new(&scheme)),
         }
     }
