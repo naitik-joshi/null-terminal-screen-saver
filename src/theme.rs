@@ -643,7 +643,7 @@ impl Colors {
                         let distance = apart(rgb[a], rgb[b]);
                         // Faint stars and haze must not vanish into the backdrop.
                         let empty = |slot| slot == usize::from(INK) || slot == usize::from(VOID);
-                        let limit = if empty(a) || empty(b) { 9 } else { 26 };
+                        let limit = if empty(a) || empty(b) { 9 } else { 19 };
                         (distance < limit * limit, distance < 64 * 64)
                     }
                     _ => (keys[a] == keys[b], keys[a] == keys[b]),
