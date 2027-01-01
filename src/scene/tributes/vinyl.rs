@@ -121,7 +121,7 @@ fn deck(p: Point, view: &View) -> Rgb {
     }
     // A shelf of other records, seen from their spines. Each is a whole number
     // of columns wide, so the gaps between them stay clean.
-    if p.0 < -70.0 && p.1 > -31.0 && p.1 < 31.5 {
+    if (-98.0..-70.0).contains(&p.0) && p.1 > -31.0 && p.1 < 31.5 {
         let key = hash((view.col(p.0) / 3.0).floor() as i32 as u32 ^ 0x51);
         let top = -26.0 + (key % 5) as f32;
         if p.1 > 29.0 {
