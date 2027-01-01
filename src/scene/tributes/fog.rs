@@ -3,8 +3,8 @@
 
 use crate::{
     canvas::{
-        Picture, Point, Rgb, View, cloud, disc, ease, hex, noise, polygon, ramp, reveal, scale,
-        segment, slab, smooth, stamp, strata,
+        Picture, Point, Rgb, Sparks, View, cloud, disc, ease, hex, noise, polygon, ramp, reveal,
+        scale, segment, slab, smooth, stamp, strata,
     },
     scene::hash,
     terminal::Frame,
@@ -26,6 +26,7 @@ pub fn scheme() -> Scheme {
             (0x120203, 0xc42a20),
             (0x0a0d0f, 0x3c474a),
             (0x12150e, 0x667052),
+            (0x150d09, 0xa88c70),
         ],
     )
 }
@@ -48,49 +49,79 @@ pub struct Fog {
     aim: Point,
     turned: Option<(Point, f32)>,
     hiss: f32,
+    sparks: Sparks,
 }
 
-/// What waits out there: a tall body under a heavy, pointed helmet, with a
-/// blade too long to carry.
+/// What waits out there, piece by piece: a heavy, pointed helmet, a stained
+/// apron, bare arms, and a knife too long to carry. Its feet are at (0, 20).
+const HELMET: [Point; 7] = [
+    (-11.4, -6.6),
+    (-2.4, -26.6),
+    (2.6, -25.6),
+    (8.2, -11.4),
+    (6.0, -6.2),
+    (-2.0, -4.6),
+    (-8.0, -5.2),
+];
+const APRON: [Point; 8] = [
+    (-4.6, -7.0),
+    (5.4, -7.6),
+    (6.4, 2.0),
+    (7.2, 15.6),
+    (2.4, 14.4),
+    (-1.2, 16.2),
+    (-6.0, 15.0),
+    (-5.4, 3.0),
+];
+const KNIFE: [Point; 7] = [
+    (13.6, 8.8),
+    (16.6, 6.0),
+    (34.0, 15.8),
+    (37.0, 20.2),
+    (31.4, 20.6),
+    (14.6, 12.2),
+    (12.6, 10.6),
+];
+
+fn arms(q: Point) -> f32 {
+    segment(q, (-4.8, -4.8), (-7.6, 1.6))
+        .min(segment(q, (-7.6, 1.6), (-7.0, 7.4)))
+        .min(segment(q, (5.4, -5.0), (9.6, 2.0)))
+        .min(segment(q, (9.6, 2.0), (11.0, 8.0)))
+        - 1.5
+}
+
+fn boots(q: Point) -> f32 {
+    segment((q.0.abs(), q.1), (3.0, 13.0), (3.4, 19.0)) - 1.9
+}
+
+fn haft(q: Point) -> f32 {
+    segment(q, (9.0, 6.4), (15.0, 10.0)) - 0.9
+}
+
 fn thing(p: Point) -> f32 {
-    let q = (p.0 - THING, p.1 - 4.0);
-    let helmet = polygon(
-        q,
-        &[
-            (-9.5, -9.5),
-            (-1.0, -25.0),
-            (3.0, -24.0),
-            (7.0, -11.0),
-            (4.5, -7.0),
-            (-4.0, -6.0),
-        ],
-    );
-    let body = polygon(
-        q,
-        &[
-            (-4.0, -8.0),
-            (4.6, -8.6),
-            (6.4, -2.0),
-            (4.8, 6.0),
-            (7.4, 20.0),
-            (-5.4, 20.0),
-            (-3.8, 6.0),
-            (-5.6, -2.0),
-        ],
-    );
-    let arm = segment(q, (5.2, -6.0), (9.4, 4.0)) - 1.7;
-    let hand = segment(q, (9.4, 4.0), (10.4, 8.0)) - 1.3;
-    let knife = polygon(
-        q,
-        &[
-            (9.2, 6.0),
-            (12.4, 6.6),
-            (22.6, 21.4),
-            (17.4, 21.6),
-            (11.0, 12.0),
-        ],
-    );
-    helmet.min(body).min(arm).min(hand).min(knife)
+    let q = (p.0 - THING, p.1);
+    polygon(q, &HELMET)
+        .min(polygon(q, &APRON))
+        .min(polygon(q, &KNIFE))
+        .min(arms(q))
+        .min(boots(q))
+        .min(haft(q))
+}
+
+/// Which plate of the helmet a point is on, by how it catches the light.
+fn plate(q: Point) -> f32 {
+    let ridge = segment(q, (-0.4, -26.0), (-3.6, -5.0));
+    let seam = segment(q, (-7.6, -14.4), (6.6, -15.0));
+    if ridge < 0.55 {
+        1.0
+    } else if seam < 0.45 {
+        0.10
+    } else if q.0 < -1.4 - (q.1 + 26.0) * 0.14 {
+        0.74
+    } else {
+        0.40
+    }
 }
 
 fn man(p: Point) -> f32 {
@@ -175,18 +206,17 @@ fn lakeside(p: Point, side: Side, tree: &[(Point, Point, f32)]) -> Rgb {
             color = mist(0.50);
         }
     }
-    // The thing in the fog. By daylight it could be a trick of the eye.
-    let lurking = thing(if other { (p.0 + 7.0, p.1) } else { p });
+    // The thing in the fog. By daylight it could be a trick of the eye. On the
+    // other side it is no picture at all: it walks.
+    let lurking = if other { 1.0 } else { thing(p) };
     if lurking < 0.0 {
-        let helmet = y < -3.0;
+        let q = (x - THING, y);
         color = match side {
-            Side::Fog => mist(0.49),
-            Side::Torch => hex(if helmet { 0x5c2413 } else { 0x2a281f }),
-            Side::Other if helmet => {
-                let face = segment(p, (THING - 15.5, -5.0), (THING - 7.0, -20.0));
-                rust(if face < 2.6 { 1.0 } else { 0.62 })
-            }
-            Side::Other => hex(0x1c0504),
+            Side::Torch if polygon(q, &HELMET) < 0.0 => ramp(0x0a0403, 0xa8431f, plate(q) * 0.74),
+            Side::Torch if polygon(q, &KNIFE) < 0.0 => hex(0x8c7a62),
+            Side::Torch if arms(q) < 0.0 => ramp(0x150d09, 0xa88c70, 0.62),
+            Side::Torch => ramp(0x150d09, 0xa88c70, 0.24),
+            _ => mist(0.49),
         };
     }
     if y > PROMENADE {
@@ -204,10 +234,6 @@ fn lakeside(p: Point, side: Side, tree: &[(Point, Point, f32)]) -> Rgb {
             let kerb = y < PROMENADE + 1.2;
             mist(if kerb { 0.44 } else { 0.24 - near * 0.17 })
         };
-        // Long shadowless joints in the paving.
-        if !other && ((x - 4.0) / (1.0 + near * 2.2) / 15.0).rem_euclid(1.0) < 0.025 {
-            color = mist(0.24 - near * 0.17 - 0.07);
-        }
     }
     let dark = if other { hex(0x0a0403) } else { hex(0x1b2224) };
     // A lamp that still works, for whatever reason.
@@ -234,6 +260,13 @@ fn lakeside(p: Point, side: Side, tree: &[(Point, Point, f32)]) -> Rgb {
     let rail = (y - 3.4).abs() < 0.75 || (y - 9.4).abs() < 0.45;
     if post || rail {
         color = dark;
+    }
+    if viewer(p) < 0.0 {
+        color = if disc(p, (-34.6, -2.2), 1.2) < 0.0 && !other {
+            mist(0.40)
+        } else {
+            dark
+        };
     }
     let bark = tree
         .iter()
@@ -274,6 +307,27 @@ fn lakeside(p: Point, side: Side, tree: &[(Point, Point, f32)]) -> Rgb {
     color
 }
 
+/// A coin viewer at the railing, for a lake nobody can see.
+fn viewer(p: Point) -> f32 {
+    let q = (p.0 + 34.0, p.1);
+    let post = slab(q, (0.0, 12.0), (0.9, 9.0), 0.0);
+    let foot = slab(q, (0.0, 20.6), (2.6, 0.8), 0.2);
+    let body = polygon(
+        q,
+        &[
+            (-3.4, -2.4),
+            (-2.6, -4.6),
+            (3.4, -5.4),
+            (4.4, -3.4),
+            (3.6, 0.8),
+            (-2.6, 1.0),
+        ],
+    );
+    let eyes = segment(q, (3.6, -3.6), (5.8, -4.0)) - 0.9;
+    let yoke = slab(q, (0.0, 2.2), (1.6, 1.4), 0.3);
+    post.min(foot).min(body).min(eyes).min(yoke)
+}
+
 impl Fog {
     pub fn new(scheme: &Scheme) -> Self {
         Self {
@@ -283,6 +337,7 @@ impl Fog {
             aim: (30.0, 6.0),
             turned: None,
             hiss: 0.0,
+            sparks: Sparks::default(),
         }
     }
 
@@ -302,6 +357,117 @@ impl Fog {
             }
         }
     }
+
+    /// It comes closer one slow step at a time and drags the knife behind it.
+    fn walk(&mut self, f: &mut Frame, view: &View, age: f32, dt: f32, edge: impl Fn(Point) -> f32) {
+        let step = age * 0.62;
+        let stride = smooth(0.25, 0.85, step.fract());
+        let x = THING + 6.0 - (step.floor() + stride) * 6.4;
+        let sway = (step * std::f32::consts::TAU).sin();
+        let bob = -(stride * std::f32::consts::PI).sin() * 0.7;
+        let local = |p: Point| (p.0 - x, p.1 - bob);
+        // The helmet is heavy, and swings a little behind every step.
+        let tilt = sway * 0.030;
+        let head = |p: Point| {
+            let q = local(p);
+            (q.0 + (q.1 + 6.0) * tilt, q.1)
+        };
+        let within = |d: f32, p: Point| if edge(p) < 0.0 { d } else { 0.01 };
+        let area = (x - 13.0, -29.0, x + 39.0, 23.0);
+        let knife = |p: Point| (p.0 - x, p.1);
+        stamp(
+            f,
+            view,
+            area,
+            |p| within(boots(local(p)), p),
+            |_| tone(6, 0.06),
+        );
+        stamp(
+            f,
+            view,
+            area,
+            |p| within(polygon(knife(p), &KNIFE), p),
+            |p| {
+                let q = knife(p);
+                let side = q.1 - 7.0 - (q.0 - 16.0) * 0.60;
+                tone(
+                    1,
+                    if side < 1.5 {
+                        0.86
+                    } else if side < 2.9 {
+                        0.44
+                    } else {
+                        0.28
+                    },
+                )
+            },
+        );
+        stamp(
+            f,
+            view,
+            area,
+            |p| within(haft(knife(p)), p),
+            |_| tone(6, 0.16),
+        );
+        stamp(
+            f,
+            view,
+            area,
+            |p| within(polygon(local(p), &APRON), p),
+            |p| {
+                let q = local(p);
+                let fold = (q.0 * 1.25 + (q.1 * 0.16).sin() * 1.3).sin();
+                let stain = noise(q.0 * 0.34 + 9.0, q.1 * 0.16) > 0.68;
+                if stain {
+                    tone(3, if fold > 0.0 { 0.46 } else { 0.30 })
+                } else {
+                    tone(6, if fold > 0.1 { 0.62 } else { 0.38 })
+                }
+            },
+        );
+        stamp(
+            f,
+            view,
+            area,
+            |p| within(arms(local(p)), p),
+            |p| {
+                tone(
+                    6,
+                    if local(p).0 < -6.8 || (4.0..9.0).contains(&local(p).0) {
+                        0.96
+                    } else {
+                        0.66
+                    },
+                )
+            },
+        );
+        stamp(
+            f,
+            view,
+            area,
+            |p| within(polygon(head(p), &HELMET), p),
+            |p| {
+                let q = head(p);
+                let run = noise(q.0 * 0.8 + 3.0, q.1 * 0.10) > 0.78 && q.1 > -20.0;
+                if run {
+                    tone(3, 0.42)
+                } else {
+                    tone(2, plate(q))
+                }
+            },
+        );
+        // Steel on iron.
+        let tip = (x + 34.0, 20.0);
+        if stride > 0.02 && stride < 0.98 && edge(tip) < 0.0 && dt > 0.0 {
+            let at = (view.col(tip.0), view.row(tip.1) * 2.0);
+            for _ in 0..3 {
+                self.sparks.burst(at, 1, 34.0, 0.7);
+            }
+        }
+        self.sparks.fly(dt, 60.0, 0.8);
+        self.sparks
+            .draw(f, |spark| tone(1, 1.0 - spark.age / spark.life * 0.5));
+    }
 }
 
 impl Piece for Fog {
@@ -318,7 +484,7 @@ impl Piece for Fog {
             self.fog.front(&view, |p| {
                 let rail = p.1 > 2.4 && p.1 < PROMENADE + 2.4;
                 let lamp = (p.0 - 17.0).abs() < 1.6 && p.1 > -28.0;
-                rail || lamp || man(p) < 0.6 || p.1 > PROMENADE || p.0 < -38.0
+                rail || lamp || man(p) < 0.6 || viewer(p) < 0.6 || p.1 > PROMENADE || p.0 < -38.0
             });
             self.fog.show(f, &view, |_| [0.0; 3]);
         }
@@ -367,10 +533,14 @@ impl Piece for Fog {
             } else {
                 (7.5 - age) * 92.0
             };
-            reveal(f, &view, &self.other, |p| {
+            let rust = |p: Point| {
                 let ragged = (noise(p.0 * 0.16, p.1 * 0.16) - 0.5) * 26.0;
-                disc(p, at, wide) + ragged < 0.0
-            });
+                disc(p, at, wide) + ragged
+            };
+            reveal(f, &view, &self.other, |p| rust(p) < 0.0);
+            self.walk(f, &view, age, ctx.dt, rust);
+        } else {
+            self.sparks.clear();
         }
 
         // The radio hisses when the light comes near what it should not.
