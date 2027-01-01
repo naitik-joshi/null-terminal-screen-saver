@@ -1,6 +1,6 @@
 # NULL
 
-An audio-reactive terminal screensaver with ten scenes, six flagship palettes, and optional clocks. It moves at 60 frames a second and is drawn to ask little of the terminal it runs in. Fresh profiles open in **Spectrum / Ribbon** with Mocha Dark. Scenes cycle every 45 seconds, with 20 seconds per internal variant. Showcase lets each Spectrum style, Dimension object, record and world finish its turn.
+An audio-reactive terminal screensaver with ten scenes, six flagship palettes, and optional clocks. It moves at 60 frames a second. In Ghostty that takes about 15–40 mW on an M4 MacBook Air. Fresh profiles open in **Spectrum / Ribbon** with Mocha Dark. Scenes cycle every 45 seconds, with 20 seconds per internal variant. Showcase lets each Spectrum style, Dimension object, record and world finish its turn.
 
 ![Identity, Rain, Inferno, Dimension, Spectrum, Orbit, Galaxy and Singularity](docs/images/v7-scenes.png)
 
@@ -34,14 +34,16 @@ Every scene answers the pointer, a click and the music in its own way.
 
 | Scene | Composition | Pointer and click |
 | --- | --- | --- |
-| **Identity** | Your title in crisp letters, standing over still water. | Carries a light across the letters. A click shatters them, and they find their way back. |
+| **Identity** | Your title as a signal that will not quite hold. Slices slip, colours come apart and letters turn to noise, over still water. | Corrupts whatever it passes over. A click shatters the letters, and they find their way back. |
 | **Rain** | Falling glyphs that land in a pool and leave rings. | Streams part around the pointer. A click opens a gap and sends out a wave. |
-| **Inferno** | Fire in flat bands of colour. | Flames part around the pointer. A click throws in heat, which climbs. |
+| **Inferno** | Tongues of flame, from ember red to white heat. | Leaves a trail of fire and sparks wherever it goes. A click sets the air alight. |
 | **Dimension** | A torus, sphere or cube, shaded pixel by pixel. | Sweep across it to spin it. A click gives it a shove. |
-| **Spectrum** | Mirror, Ribbon, Halo and Terrain, each with a resting form for silence. | Lifts the sound under the pointer. A click sends a ring outward. |
+| **Spectrum** | Mirror, Ribbon, Halo and Terrain over 64 bands, each with a resting form for silence. | Lifts the sound under the pointer. A click sends a ring outward. |
 | **Orbit** | Planets with moons, rings and an asteroid belt around one sun. | Shifts the view. A click drops in a comet, which whips round the sun. |
 | **Galaxy** | A spiral with dust lanes and bright arms. | Sweep across the disc to drag it round. A click sets off a nova. |
 | **Singularity** | A black hole that bends the light of its own disc. | Moves the camera around it. A click feeds it. |
+
+![Mirror, Ribbon, Halo and Terrain with music playing](docs/images/v7-spectrum.png)
 
 ### Records
 
@@ -51,11 +53,11 @@ Five pieces for records worth keeping. `null records` plays them in turn, and `n
 
 | Piece | For | Pointer and click |
 | --- | --- | --- |
-| **Prism** | Pink Floyd | Tilts the beam. A click sends a pulse down it, and the six colours follow the spectrum. |
-| **Vinyl** | all of it | Scratch the disc, or click to drop the needle somewhere else. The grooves are the last seconds of sound. |
-| **Mask** | MF DOOM | Carries the lamp across the metal. A click strikes it. |
-| **Late Show** | TV Girl | Disturbs the picture, like a hand near the aerial. A click changes the channel. |
-| **Curtain** | Eminem | Aims the light. A click swings the microphone, and the crowd wakes up when something plays. |
+| **Prism** | Pink Floyd | Tilts the beam. A click sends a pulse down it, the six colours follow the spectrum, and a heartbeat shows up in the green. |
+| **Vinyl** | all of it | Scratch the disc, or click to drop the needle somewhere else. The grooves are the last seconds of sound, and the dots on the rim stand still at the right speed. |
+| **Mask** | MF DOOM | Carries the lamp across the metal, and the eyes behind it follow. A click strikes it. |
+| **Late Show** | TV Girl | Disturbs the picture, like a hand near the aerial. A click changes the channel. The cat does not care. |
+| **Curtain** | Eminem | Aims the light at whoever is under the hood. A click swings the microphone, and the crowd wakes up when something plays. |
 
 ### Worlds
 
@@ -65,13 +67,13 @@ Five places from games worth replaying. `null worlds` visits them in turn, and `
 
 | Place | For | Pointer and click |
 | --- | --- | --- |
-| **Leviathan** | God of War | Turns the wind. A click throws the axe there, and it comes back. |
-| **Liberty** | Grand Theft Auto IV | Leads the helicopter. Every click earns a star. |
+| **Leviathan** | God of War | Turns the wind and draws the serpent's eye. A click throws the axe there, and it comes back. |
+| **Liberty** | Grand Theft Auto IV | Leads the helicopter over the trains, the traffic and the ferry. Every click earns a star. |
 | **Codec** | Metal Gear Solid | Turns the dial off the channel. A click raises the alarm. |
 | **Trigger** | Devil May Cry | Cuts the air and earns a style rank. A click pulls the trigger. |
-| **Fog** | Silent Hill 2 | Points the torch. A click shows the other side of the place. |
+| **Fog** | Silent Hill 2 | Points the torch. A click shows the other side of the place, and what walks there. |
 
-These are original drawings made for NULL. They use no logos, covers, portraits or lyrics, and are not affiliated with any artist or studio. Both scenes bring their own colours, so the palette setting does not change them. In windows narrower than 112 columns the clock shrinks to one line to keep clear of the picture.
+These are original drawings made for NULL. They use no logos, cover art, lyrics or likenesses of real people, and are not affiliated with any artist or studio. Both scenes bring their own colours, so the palette setting does not change them. In small windows the clock shrinks to one line to keep clear of the picture.
 
 The pictures above are rendered from the program's own frames by `scripts/stills.py`. The [recordings](docs/recordings) are real terminal output from earlier versions, before the scenes were redrawn. `null hyperspace` and old `scene = "hyperspace"` settings select Singularity. For Spectrum, legacy `bars`, `radial`, and `waterfall` select Mirror, Halo, and Terrain.
 
@@ -161,6 +163,6 @@ cargo build --release --locked
 python3 scripts/terminal_check.py
 ```
 
-Terminal.app measurements distinguish scene generation, completed terminal draws, and physical presentation. The optional draw-rate HUD measures completed writes. [V7 energy measurements](docs/performance-v7.md) · [V6 performance and known limits](docs/performance-v6.md) · [V5 baseline report](docs/performance-v5.md)
+Terminal.app measurements distinguish scene generation, completed terminal draws, and physical presentation. The optional draw-rate HUD measures completed writes. [V7 measurements](docs/performance-v7.md) · [V6 performance and known limits](docs/performance-v6.md) · [V5 baseline report](docs/performance-v5.md)
 
 Identity draws on the portfolio's timed reveal and uses Space Grotesk glyph masks. [Portfolio](https://naitikjoshi.com.np/) · [Font notice](docs/licenses/space-grotesk.txt) · [MIT license](LICENSE)
