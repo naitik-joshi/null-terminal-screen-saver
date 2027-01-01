@@ -969,9 +969,9 @@ impl Renderer {
     }
 
     /// What one frame asks of a terminal: bytes, repainted rows, and the colour
-    /// runs inside those rows with and without visible glyphs, and the glyphs.
+    /// runs and glyphs inside those rows.
     #[cfg(test)]
-    pub fn probe(&mut self, frame: &Frame, colors: &Colors) -> [usize; 5] {
+    pub fn probe(&mut self, frame: &Frame, colors: &Colors) -> [usize; 4] {
         let before = self.previous.cells.clone();
         self.sync = false;
         self.bytes.clear();
@@ -982,33 +982,34 @@ impl Renderer {
             |y: &usize| self.previous.cells[y * w..(y + 1) * w] != before[y * w..(y + 1) * w];
         let rows = 0..frame.h as usize;
         let Some(first) = rows.clone().find(changed) else {
-            return [0; 5];
+            return [0; 4];
         };
         let last = rows.rev().find(changed).unwrap_or(first);
         // Terminal.app repaints every row from the first change to the last, and
         // its buffers take in the changes of the frame before as well.
         let span = first.min(self.span.0)..last.max(self.span.1) + 1;
         self.span = (first, last);
-        let (mut runs, mut painted, mut glyphs) = (0, 0, 0);
+        let (mut runs, mut glyphs) = (0, 0);
         for row in self.previous.cells[span.start * w..span.end * w].chunks(w) {
-            glyphs += row.iter().filter(|cell| cell.glyph != ' ').count();
-            let mut brush = (INK, INK);
-            for run in row.chunk_by(|a, b| (a.ink, a.paper) == (b.ink, b.paper)) {
-                runs += 1;
-                let style = (run[0].ink, run[0].paper);
-                let blank = run[0].paper == INK && run.iter().all(|cell| cell.glyph == ' ');
-                if !blank && style != brush {
-                    painted += 1;
-                    brush = style;
-                }
-            }
+            // What is really sent: a lone full block travels as a coloured space.
+            let mut state = (INK, INK);
+            let sent: Vec<_> = row
+                .iter()
+                .map(|&cell| {
+                    let (glyph, style) = rendition(cell, state, colors);
+                    state = style;
+                    (glyph, style)
+                })
+                .collect();
+            runs += sent.chunk_by(|a, b| a.1 == b.1).count();
+            glyphs += sent.iter().filter(|(glyph, _)| *glyph != ' ').count();
             // Glyphs from a fallback font each break the line they are in.
-            painted += row
+            runs += row
                 .chunk_by(|a, b| is_fallback(a.glyph) == is_fallback(b.glyph))
                 .filter(|run| is_fallback(run[0].glyph))
                 .count();
         }
-        [self.bytes.len(), span.len(), runs, painted, glyphs]
+        [self.bytes.len(), span.len(), runs, glyphs]
     }
 
     fn encode(&mut self, frame: &Frame, colors: &Colors) {

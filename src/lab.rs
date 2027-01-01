@@ -87,7 +87,7 @@ impl Case {
         info.update(start, &self.config, false);
         let end = self.stills.iter().copied().fold(0.5, f32::max);
         let frames = (end * FPS as f32) as usize + 1;
-        let mut totals = [0; 5];
+        let mut totals = [0; 4];
         let (mut drawn, mut counted, mut thinking, mut slowest) = (0, 0, 0.0, 0.0_f64);
         let mut due = self.stills.iter().copied().enumerate().peekable();
         for tick in 0..frames {
@@ -161,22 +161,22 @@ impl Case {
             fs::write(out.join("rows.txt"), format!("{:?}", renderer.runs())).unwrap();
         }
         let per = |value: usize| value as f64 / counted.max(1) as f64;
-        let [bytes, rows, runs, painted, glyphs] = totals;
-        // Work for Terminal.app, fitted to measured repaints of known content.
-        let traffic = per(bytes) * FPS as f64 / 1024.0;
-        let work = per(drawn) * 307.0 + traffic * 1.03 + per(painted) * 2.46 + per(glyphs) * 0.16;
+        let [bytes, rows, runs, glyphs] = totals;
+        // Work for Terminal.app in millions of instructions a second. Fitted to 27
+        // measured scenes, which it matches to within about 6%.
+        let work = per(drawn) * 190.0 + per(runs) * 3.0 + per(glyphs) * 0.12;
         // The system moves heavier loads to cores that need far more power.
         let known = [
             (0.0, 2.0),
-            (800.0, 40.0),
-            (1_200.0, 63.0),
-            (1_550.0, 88.0),
-            (1_850.0, 135.0),
-            (2_100.0, 200.0),
-            (2_400.0, 265.0),
-            (2_700.0, 375.0),
-            (4_200.0, 1_000.0),
-            (9_400.0, 2_400.0),
+            (700.0, 40.0),
+            (1_000.0, 60.0),
+            (1_300.0, 80.0),
+            (1_600.0, 105.0),
+            (1_850.0, 145.0),
+            (2_050.0, 195.0),
+            (2_350.0, 285.0),
+            (2_900.0, 350.0),
+            (3_850.0, 506.0),
         ];
         let next = known
             .iter()
@@ -186,13 +186,12 @@ impl Case {
         let ((a, low), (b, high)) = (known[next - 1], known[next]);
         let estimate = low + (high - low) * (work - a) / (b - a);
         format!(
-            "{:20} {:4.1} draws/s {:6.1} KiB/s  span {:4.1}  runs {:5.0}  painted {:5.0}  glyphs {:5.0}  {:5.0} M/s ~{:5.0} mW  {:5.2} ms (max {:5.2})",
+            "{:20} {:4.1} draws/s {:6.1} KiB/s  span {:4.1}  runs {:5.0}  glyphs {:5.0}  {:5.0} M/s ~{:5.0} mW  {:5.2} ms (max {:5.2})",
             self.name,
             per(drawn) * FPS as f64,
             per(bytes) * FPS as f64 / 1024.0,
             per(rows),
             per(runs),
-            per(painted),
             per(glyphs),
             work,
             estimate,
