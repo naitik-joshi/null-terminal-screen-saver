@@ -32,7 +32,7 @@ Everything that visibly moves is drawn at 60 frames a second, by default, on bat
 
 - One idea per screen. Nothing on screen that the idea does not need.
 - Every scene answers the pointer, a click and the music, each in its own way.
-- Tributes use original drawings, colour and behaviour. No logos, lyrics, cover scans or portraits.
+- Tributes use original drawings, colour and behaviour. No logos, lyrics, cover art or real faces.
 - A short caption names the piece on arrival and then leaves.
 
 ## Scenes
@@ -61,7 +61,11 @@ Everything that visibly moves is drawn at 60 frames a second, by default, on bat
 
 ## What building it taught
 
-The second row of the audit table was only half right. Terminal.app repaints every row between the first change and the last, and what it charges for in those rows is changes of style, not area. Flat pictures in few colours are therefore the cheap ones, which suits them. Two colours written as one style turned out to be the largest saving of all. [Measurements](performance-v7.md)
+The second row of the audit table was only half right. Terminal.app repaints every row between the first change and the last, and what it charges for in those rows is changes of style, not area. Flat pictures in few colours are therefore the cheap ones, which suits them. [Measurements](performance-v7.md)
+
+A trick that wrote two colours as one style saved the most, and had to go. It relied on `█` filling its cell, and on a real screen it does not: Terminal.app rounds rows up to whole pixels, so every strip let a hairline through. Flat areas are now always background colour, blocks are turned so that any gap shows the colour already along the top of the cell, and long upright edges stop at whole cells. `scripts/stills.py` draws that missing pixel, so it cannot hide again.
+
+The first round also took something away. Identity lost its glitch and Inferno stopped following the pointer, because both were judged as still pictures. Scenes are now looked at with the pointer moving and with music, at three or more window sizes.
 
 ## Order of work
 
