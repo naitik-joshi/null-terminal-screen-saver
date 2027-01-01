@@ -483,7 +483,8 @@ impl Typography {
             }
         }
         let slices = if strength > 0.0 {
-            2 + (strength * 6.0) as u32
+            // A word a few rows tall is soon gone altogether.
+            1 + (strength * (self.height as f32 * 0.35).min(7.0)) as u32
         } else {
             // Even a good signal twitches now and then.
             u32::from(roll(50, 3) < 0.10)
@@ -503,7 +504,7 @@ impl Typography {
                 row.slip = slip;
                 row.split = 1 + (strength * wide).ceil() as i32;
                 row.lift = strength * 0.2;
-                row.gone = strength > 0.55 && roll(slice, 24) < 0.16;
+                row.gone = strength > 0.55 && roll(slice, 24) < 0.16 && self.height > 9;
             }
         }
         if strength > 0.0 {
@@ -780,6 +781,22 @@ mod tests {
             let (healed, _) = play(w, h, 560, Some(262), 0.0);
             assert!(healed.face.iter().all(|piece| piece.shift == (0.0, 0.0)));
         }
+    }
+
+    #[test]
+    fn the_signal_breaks_by_itself_and_always_recovers() {
+        let mut fault = Fault::default();
+        let (mut broken, mut bursts, mut before) = (0, 0, false);
+        for _ in 0..60 * 60 {
+            fault.advance(1.0 / 60.0);
+            let now = fault.strength > 0.0;
+            broken += u32::from(now);
+            bursts += u32::from(now && !before);
+            before = now;
+        }
+        // A minute holds a good handful of glitches, and is mostly calm.
+        assert!((12..30).contains(&bursts), "{bursts} bursts");
+        assert!(broken < 60 * 15, "broken for {broken} frames");
     }
 
     #[test]
