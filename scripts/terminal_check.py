@@ -18,7 +18,10 @@ import time
 import tomllib
 
 
-SCENES = ("identity", "rain", "inferno", "dimension", "spectrum", "orbit", "galaxy", "singularity")
+SCENES = (
+    "identity", "rain", "inferno", "dimension", "spectrum",
+    "orbit", "galaxy", "singularity", "records", "worlds",
+)
 ENTER = b"\x1b[?1049h"
 LEAVE = b"\x1b[?1049l"
 
@@ -418,7 +421,7 @@ def main():
         check_weather(binary, env, work, config)
         result = subprocess.run([binary, "--no-audio"], env=env, stdin=subprocess.DEVNULL, capture_output=True)
         assert result.returncode != 0 and not result.stdout and b"interactive terminal" in result.stderr
-    print("Passed eight scenes, fullscreen backpressure, signals, settings save/cancel/reset, live/simulated audio, audio cleanup, shell return, weather consent and cache, and non-interactive launch.")
+    print("Passed ten scenes, fullscreen backpressure, signals, settings save/cancel/reset, live/simulated audio, audio cleanup, shell return, weather consent and cache, and non-interactive launch.")
 
 
 if __name__ == "__main__":

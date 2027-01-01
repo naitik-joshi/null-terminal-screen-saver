@@ -28,3 +28,7 @@ crossterm_winapi = "0.9"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The tests draw hundreds of full screens, which is slow without this.
+[profile.test]
+opt-level = 1

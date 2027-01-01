@@ -20,7 +20,10 @@ import tty
 
 from terminal_check import LEAVE, Session
 
-SCENES = ("identity", "rain", "inferno", "dimension", "spectrum", "orbit", "galaxy", "singularity")
+SCENES = (
+    "identity", "rain", "inferno", "dimension", "spectrum",
+    "orbit", "galaxy", "singularity", "records", "worlds",
+)
 
 
 def process_stats(pid):

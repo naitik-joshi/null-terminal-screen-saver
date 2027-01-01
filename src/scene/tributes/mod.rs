@@ -107,3 +107,113 @@ impl Tributes {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::{BANDS, Signal};
+    use clap::ValueEnum;
+
+    fn pieces() -> Vec<Config> {
+        let stage = |scene| Config {
+            scene,
+            ..Config::default()
+        };
+        let records = Record::value_variants().iter().map(|&record| Config {
+            record,
+            ..stage(Mode::Records)
+        });
+        let worlds = World::value_variants().iter().map(|&world| Config {
+            world,
+            ..stage(Mode::Worlds)
+        });
+        records.chain(worlds).collect()
+    }
+
+    /// Two seconds of a piece, ending half a second after any click.
+    fn play(config: &Config, size: (u16, u16), audio: Signal, click: bool) -> Frame {
+        let mut tributes = Tributes::default();
+        let mut frame = Frame::new(size.0, size.1);
+        let middle = (frame.w / 2, frame.h / 2);
+        for tick in 0..60 {
+            frame.clear();
+            tributes.draw(
+                &mut frame,
+                &SceneFrame {
+                    dt: 1.0 / 30.0,
+                    time: tick as f32 / 30.0,
+                    config,
+                    audio,
+                    mouse: click.then_some(middle),
+                    click: (click && tick == 45).then_some(middle),
+                },
+            );
+        }
+        frame
+    }
+
+    fn loud() -> Signal {
+        Signal {
+            bands: [0.7; BANDS],
+            presence: 1.0,
+            bass: 0.8,
+            mids: 0.6,
+            treble: 0.5,
+            energy: 0.7,
+            beat: 0.8,
+        }
+    }
+
+    #[test]
+    fn every_piece_fills_the_screen_and_answers_to_sound_and_clicks() {
+        for config in pieces() {
+            let name = Exhibit::of(&config);
+            let size = (120, 34);
+            let calm = play(&config, size, Signal::default(), false);
+            assert!(calm.occupied() > 400, "{name:?} is nearly empty");
+            let music = play(&config, size, loud(), false);
+            assert!(!calm.same_cells(&music), "{name:?} ignored the music");
+            let clicked = play(&config, size, Signal::default(), true);
+            assert!(!calm.same_cells(&clicked), "{name:?} ignored a click");
+        }
+    }
+
+    #[test]
+    fn every_piece_survives_any_window() {
+        for config in pieces() {
+            for size in [(1, 1), (2, 40), (200, 2), (14, 5), (260, 70)] {
+                play(&config, size, loud(), true);
+            }
+        }
+    }
+
+    #[test]
+    fn a_piece_repaints_for_a_new_size_and_starts_fresh_when_swapped() {
+        let mut tributes = Tributes::default();
+        for config in pieces() {
+            for (w, h) in [(90, 26), (132, 40), (90, 26)] {
+                let mut frame = Frame::new(w, h);
+                tributes.draw(
+                    &mut frame,
+                    &SceneFrame {
+                        dt: 0.016,
+                        time: 1.0,
+                        config: &config,
+                        audio: Signal::default(),
+                        mouse: None,
+                        click: None,
+                    },
+                );
+                assert!(
+                    frame.occupied() > 200,
+                    "{:?} at {w}x{h}",
+                    Exhibit::of(&config)
+                );
+            }
+            assert_eq!(
+                tributes.shown.as_ref().map(|shown| shown.0),
+                Exhibit::of(&config)
+            );
+        }
+    }
+}
