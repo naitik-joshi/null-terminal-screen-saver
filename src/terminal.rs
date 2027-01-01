@@ -1056,7 +1056,7 @@ impl Renderer {
             }
             settle(wanted, prev, colors, &mut target);
             if colors.painted() {
-                weave(&mut target);
+                weave(&mut target, colors.key(VOID));
             }
             let next = target.as_slice();
             let mut first = w;
@@ -1264,9 +1264,10 @@ fn settle(wanted: &[Cell], shown: &[Cell], colors: &Colors, target: &mut Vec<Cel
 /// colours. So split the row into the longest strips that need only two and
 /// write each strip in one style: spaces show one colour, full blocks the
 /// other, and the glyphs between them show both. Folds in cloth, lit windows or
-/// a starry row all become single runs without changing what anyone sees.
-fn weave(row: &mut [Cell]) {
-    let plain = |ink: Ink| if ink == VOID { INK } else { ink };
+/// a starry row all become single runs without changing what anyone sees. `void`
+/// is the slot whose code paints the backdrop's colour as a foreground.
+fn weave(row: &mut [Cell], void: Ink) {
+    let plain = |ink: Ink| if ink == VOID || ink == void { INK } else { ink };
     // A glyph in the colour of its own paper is as flat as a space.
     let flat_of = |cell: Cell| {
         let unseen = plain(cell.ink) == plain(cell.paper);
@@ -1315,7 +1316,7 @@ fn weave(row: &mut [Cell]) {
         };
         let single = pair[1].is_none();
         // The backdrop can be a foreground too, under its own name.
-        let front = if ink == INK && !single { VOID } else { ink };
+        let front = if ink == INK && !single { void } else { ink };
         for cell in &mut row[start..end] {
             let glyph = match flat_of(*cell) {
                 Some(flat) if flat == paper => ' ',
@@ -1491,6 +1492,182 @@ mod tests {
         assert_eq!(renderer.last_color.1, INK);
     }
 
+    type Rgb = (u8, u8, u8);
+
+    /// Just enough of a terminal to read back what the renderer writes.
+    struct Glass {
+        w: usize,
+        cells: Vec<(char, Rgb, Rgb)>,
+        at: usize,
+        style: (Rgb, Rgb),
+    }
+
+    impl Glass {
+        fn new(w: usize, h: usize) -> Self {
+            let unset = (255, 0, 255);
+            Self {
+                w,
+                cells: vec![(' ', unset, unset); w * h],
+                at: 0,
+                style: (unset, unset),
+            }
+        }
+
+        fn read(&mut self, bytes: &[u8]) {
+            let text = std::str::from_utf8(bytes).unwrap();
+            let mut rest = text.chars();
+            while let Some(ch) = rest.next() {
+                if ch != '\x1b' {
+                    self.cells[self.at] = (ch, self.style.0, self.style.1);
+                    self.at += 1;
+                    continue;
+                }
+                assert_eq!(rest.next(), Some('['));
+                let code: String = rest
+                    .by_ref()
+                    .take_while(|c| !c.is_ascii_alphabetic())
+                    .collect();
+                // take_while eats the final letter, so find it in the original.
+                let end = text.len() - rest.as_str().len();
+                let numbers: Vec<usize> = code.split(';').filter_map(|n| n.parse().ok()).collect();
+                let count = numbers.first().copied().unwrap_or(1);
+                match text.as_bytes()[end - 1] {
+                    b'H' => self.at = (numbers[0] - 1) * self.w + numbers[1] - 1,
+                    b'C' => self.at += count,
+                    b'J' => self.cells.fill((' ', self.style.0, self.style.1)),
+                    b'K' => {
+                        let line = (self.at / self.w + 1) * self.w;
+                        self.cells[self.at..line].fill((' ', self.style.0, self.style.1));
+                    }
+                    b'm' => {
+                        let mut parts = numbers.as_slice();
+                        while let [plane, tail @ ..] = parts {
+                            // Three channels, a place in the table of 256, or
+                            // one of the sixteen named colours.
+                            let (used, color) = match (plane, tail) {
+                                (38 | 48, [2, r, g, b, ..]) => (4, (*r as u8, *g as u8, *b as u8)),
+                                (38 | 48, [5, place, ..]) => (2, (*place as u8, 0, 0)),
+                                (30..=37 | 40..=47, _) => (0, ((plane % 10) as u8, 0, 0)),
+                                (90..=97 | 100..=107, _) => (0, ((plane % 10) as u8 + 8, 0, 0)),
+                                _ => panic!("unexpected style {code}"),
+                            };
+                            if matches!(plane, 30..=38 | 90..=97) {
+                                self.style.0 = color;
+                            } else {
+                                self.style.1 = color;
+                            }
+                            parts = &tail[used..];
+                        }
+                    }
+                    other => panic!("unexpected sequence {}", other as char),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_bytes_of_every_scene_draw_what_the_renderer_believes() {
+        use crate::{
+            audio::simulated_signal,
+            config::{Config, Mode, Record, World, step},
+            identity::Typography,
+            information::Information,
+            scene::{Look, SceneFrame, Scenes},
+        };
+        use clap::ValueEnum;
+        let mut stages: Vec<Config> = (0..8)
+            .map(|i| Config {
+                scene: step(Mode::Identity, i),
+                ..Config::default()
+            })
+            .collect();
+        stages.extend(Record::value_variants().iter().map(|&record| Config {
+            scene: Mode::Records,
+            record,
+            ..Config::default()
+        }));
+        stages.extend(World::value_variants().iter().map(|&world| Config {
+            scene: Mode::Worlds,
+            world,
+            ..Config::default()
+        }));
+        let modes = [ColorMode::TrueColor, ColorMode::Indexed, ColorMode::Basic];
+        for (config, mode) in stages.iter().flat_map(|c| modes.map(|mode| (c, mode))) {
+            let (w, h) = (116_u16, 31_u16);
+            let colors = Colors::new(&Look::of(config).scheme(), mode);
+            // The colour a slot is sent as, read back the same way.
+            let shade = |ink: Ink| {
+                let mut glass = Glass::new(1, 1);
+                glass.read(match ink {
+                    INK => &colors.background,
+                    ink => colors.paper(colors.key(ink)),
+                });
+                glass.style.1
+            };
+            let sent: Vec<_> = (0..=VOID).map(shade).collect();
+            let shade = |ink: Ink| sent[usize::from(ink)];
+            let mut renderer = Renderer::new(w, h);
+            renderer.sync = false;
+            renderer.patient = true;
+            let mut glass = Glass::new(w.into(), h.into());
+            let mut frame = Frame::new(w, h);
+            let (mut scenes, mut title) = (Scenes::new(41), Typography::default());
+            let start = std::time::Instant::now();
+            let mut info = Information::new(start, None);
+            info.update(start, config, false);
+            for tick in 0..50 {
+                let time = tick as f32 / 20.0;
+                let context = SceneFrame {
+                    dt: 0.05,
+                    time,
+                    config,
+                    audio: simulated_signal(time, 0.7),
+                    mouse: (tick > 20).then_some((30 + tick, 14)),
+                    click: (tick == 30).then_some((70, 12)),
+                };
+                frame.clear();
+                scenes.draw(&mut frame, &context);
+                // The picture opens out of a grain, as it does on screen.
+                frame.dissolve(time);
+                title.draw(&mut frame, &context);
+                info.draw(&mut frame, config, start);
+                renderer.bytes.clear();
+                renderer.encode(&frame, &colors);
+                glass.read(&renderer.bytes);
+                for (i, (cell, &(glyph, ink, paper))) in
+                    renderer.previous.cells.iter().zip(&glass.cells).enumerate()
+                {
+                    let seen = Cell {
+                        glyph,
+                        ink: 1,
+                        paper: 2,
+                    };
+                    let same = match (cell.quarters(), seen.quarters()) {
+                        (Some(a), Some(b)) => a
+                            .into_iter()
+                            .zip(b)
+                            .all(|(a, b)| shade(a) == if b == 1 { ink } else { paper }),
+                        _ => {
+                            (cell.glyph, shade(cell.ink), shade(cell.paper)) == (glyph, ink, paper)
+                        }
+                    };
+                    assert!(
+                        same,
+                        "{mode:?} {:?} {:?}/{:?} frame {tick} cell {},{}: {cell:?} {:?} {:?} shows as {:?}",
+                        config.scene,
+                        config.record,
+                        config.world,
+                        i % usize::from(w),
+                        i / usize::from(w),
+                        shade(cell.ink),
+                        shade(cell.paper),
+                        (glyph, ink, paper),
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn strips_keep_every_cell_looking_the_same() {
         let inks = [shade(0, 1.0), shade(1, 0.5), shade(2, 1.0), INK];
@@ -1522,7 +1699,7 @@ mod tests {
                 })
                 .collect();
             let before: Vec<_> = row.iter().map(|&cell| look(cell)).collect();
-            weave(&mut row);
+            weave(&mut row, VOID);
             let after: Vec<_> = row.iter().map(|&cell| look(cell)).collect();
             assert_eq!(before, after, "seed {seed}");
         }
@@ -1542,7 +1719,7 @@ mod tests {
                 },
             })
             .collect();
-        weave(&mut row);
+        weave(&mut row, VOID);
         let style = |cell: &Cell| (cell.ink, cell.paper);
         assert!(row.iter().all(|cell| style(cell) == style(&row[0])));
     }
