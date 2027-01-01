@@ -122,7 +122,6 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 
 impl Scheme {
     /// Sixteen independent ramps, each running from a shadow to a light.
-    #[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
     pub fn ramps(backdrop: Rgb, base: [Rgb; BASE_LANES], ramps: [(Rgb, Rgb); SCENE_LANES]) -> Self {
         Self {
             backdrop,
@@ -143,6 +142,19 @@ impl Scheme {
             mix(low, high, (i % RAMP) as f32 / (RAMP - 1) as f32)
         }));
         self
+    }
+
+    /// A palette of a scene's own, written as hex. The last ramp fills the rest.
+    pub fn custom(backdrop: u32, base: [u32; BASE_LANES], ramps: &[(u32, u32)]) -> Self {
+        let rgb = |hex: u32| ((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+        Self::ramps(
+            rgb(backdrop),
+            base.map(rgb),
+            std::array::from_fn(|i| {
+                let (low, high) = ramps[i.min(ramps.len() - 1)];
+                (rgb(low), rgb(high))
+            }),
+        )
     }
 
     /// The true colour of every slot, in slot order.
@@ -653,6 +665,11 @@ impl Colors {
         self.keys[usize::from(id)]
     }
 
+    /// Whether this terminal can show colour behind a glyph at all.
+    pub fn painted(&self) -> bool {
+        !self.papers[1].is_empty()
+    }
+
     /// Whether repainting one slot as the other would go unnoticed.
     pub fn alike(&self, a: Ink, b: Ink) -> bool {
         let pair = usize::from(a) * SLOTS + usize::from(b);
@@ -688,9 +705,11 @@ fn apart(a: Rgb, b: Rgb) -> i32 {
 
 /// Turns any RGB value into the closest of the scene's own tones. Scenes can
 /// blend light freely and still leave with a small, deliberate palette.
-pub struct Mixer(Box<[Ink]>);
+pub struct Mixer {
+    nearest: Box<[Ink]>,
+    exact: std::collections::HashMap<[u8; 3], Ink>,
+}
 
-#[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
 impl Mixer {
     const SIDE: usize = 32;
 
@@ -736,14 +755,28 @@ impl Mixer {
             }
             best.1
         };
-        Self((0..Self::SIDE.pow(3)).map(nearest).collect())
+        let tones = scheme.scene.iter().enumerate();
+        Self {
+            nearest: (0..Self::SIDE.pow(3)).map(nearest).collect(),
+            exact: tones
+                .map(|(i, &(r, g, b))| ([r, g, b], (FIRST_SCENE + i) as Ink))
+                .collect(),
+        }
+    }
+
+    /// The tone of exactly this colour if there is one, or else the closest.
+    /// Slower, and for artwork where two ramps come near each other.
+    pub fn exactly(&self, rgb: [f32; 3]) -> Ink {
+        let bytes = rgb.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+        let found = self.exact.get(&bytes).copied();
+        found.unwrap_or_else(|| self.ink(rgb))
     }
 
     /// Channels run from 0 to 1 and clip softly above that.
     pub fn ink(&self, rgb: [f32; 3]) -> Ink {
         let [r, g, b] =
             rgb.map(|v| (v.clamp(0.0, 1.0).sqrt() * (Self::SIDE as f32 - 0.01)) as usize);
-        self.0[r << 10 | g << 5 | b]
+        self.nearest[r << 10 | g << 5 | b]
     }
 }
 
