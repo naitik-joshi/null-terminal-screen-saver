@@ -8,7 +8,7 @@
 use crate::{
     scene::hash,
     terminal::{Cell, Frame, shape},
-    theme::{INK, Ink, Mixer, VOID},
+    theme::{INK, Ink, Mixer, RAMP, VOID},
 };
 
 pub type Rgb = [f32; 3];
@@ -30,6 +30,14 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 pub fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|i| lerp(a[i], b[i], t))
+}
+
+/// A colour on one of the scene's own ramps, given by its two ends. It lands on
+/// a step the ramp really has, so no other colour can be a closer match.
+pub fn ramp(low: u32, high: u32, light: f32) -> Rgb {
+    let steps = (RAMP - 1) as f32;
+    let light = (light.clamp(0.0, 1.0) * steps).round() / steps;
+    blend(hex(low), hex(high), light)
 }
 
 pub fn add(a: Rgb, b: Rgb, amount: f32) -> Rgb {
