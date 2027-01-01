@@ -409,16 +409,24 @@ impl Piece for Codec {
             format!("{:06.2}", self.tuned)
         };
         let size = 9.6;
-        let wide = text
-            .bytes()
-            .map(|ch| if ch == b'.' { 0.20 } else { 0.80 })
-            .sum::<f32>()
-            * size
-            - 2.3;
-        let face = |p: Point| digits(text.as_bytes(), (p.0 + wide * 0.5 + 1.4, p.1), size);
-        stamp(f, &view, (-22.0, -7.0, 22.0, 7.0), face, |_| {
-            tone(mood + 2, 0.35)
-        });
+        if size * view.unit < 4.8 {
+            // Too few pixels to build figures from, so write them.
+            let (x, y) = (view.col(0.0), view.row(0.0) as i32);
+            let width = text.len() as i32;
+            let x = (x - width as f32 * 0.5).round() as i32;
+            f.caption(x, y, &text, width, tone(mood + 2, 0.9), ctx.config.ascii);
+        } else {
+            let wide = text
+                .bytes()
+                .map(|ch| if ch == b'.' { 0.20 } else { 0.80 })
+                .sum::<f32>()
+                * size
+                - 2.3;
+            let face = |p: Point| digits(text.as_bytes(), (p.0 + wide * 0.5 + 1.4, p.1), size);
+            stamp(f, &view, (-22.0, -7.0, 22.0, 7.0), face, |_| {
+                tone(mood + 2, 0.35)
+            });
+        }
 
         // The trace. It is never quite flat while the line is open.
         let count = self.wave.len() as f32;

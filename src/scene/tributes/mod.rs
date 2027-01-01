@@ -179,6 +179,18 @@ mod tests {
     }
 
     #[test]
+    fn the_codec_writes_its_channel_when_figures_would_not_fit() {
+        let config = Config {
+            scene: Mode::Worlds,
+            world: World::Codec,
+            ..Config::default()
+        };
+        let written = |size| play(&config, size, Signal::default(), false).reads("140.85");
+        assert!(written((119, 17)));
+        assert!(!written((80, 24)) && !written((150, 40)));
+    }
+
+    #[test]
     fn every_piece_survives_any_window() {
         for config in pieces() {
             for size in [(1, 1), (2, 40), (200, 2), (14, 5), (260, 70)] {

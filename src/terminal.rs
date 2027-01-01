@@ -131,6 +131,12 @@ impl Frame {
     }
 
     #[cfg(test)]
+    pub fn reads(&self, text: &str) -> bool {
+        let glyphs: String = self.cells.iter().map(|cell| cell.glyph).collect();
+        glyphs.contains(text)
+    }
+
+    #[cfg(test)]
     pub fn same_cells(&self, other: &Self) -> bool {
         self.cells == other.cells
     }
