@@ -3,6 +3,7 @@
 //! original drawings: no logos, no cover scans, no portraits and no lyrics.
 
 mod prism;
+mod vinyl;
 
 use crate::{
     config::{Config, Layout, Mode, Record, World},
@@ -35,6 +36,7 @@ impl Exhibit {
     pub fn scheme(self) -> Scheme {
         match self {
             Self::Record(Record::Prism) => prism::scheme(),
+            Self::Record(Record::Vinyl) => vinyl::scheme(),
             _ => prism::scheme(),
         }
     }
@@ -43,6 +45,7 @@ impl Exhibit {
         let scheme = self.scheme();
         match self {
             Self::Record(Record::Prism) => Box::new(prism::Prism::new(&scheme)),
+            Self::Record(Record::Vinyl) => Box::new(vinyl::Vinyl::new(&scheme)),
             _ => Box::new(prism::Prism::new(&scheme)),
         }
     }
