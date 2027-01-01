@@ -288,18 +288,12 @@ impl Raster<'_> {
                 }
                 self.depth[at] = depth;
                 let light = a.light + u * (b.light - a.light) + v * (c.light - a.light);
-                let lane = self.rainbow.map_or_else(
-                    || {
-                        if light > 0.89 {
-                            4
-                        } else if light > 0.60 {
-                            0
-                        } else {
-                            1
-                        }
-                    },
-                    |phase| (phase + depth * 0.6 + 1.0) as usize % 5,
-                );
+                let lane = match self.rainbow {
+                    Some(phase) => (phase + depth * 0.6 + 1.0) as usize % 5,
+                    None if light > 0.89 => 4,
+                    None if light > 0.60 => 0,
+                    None => 1,
+                };
                 let level = (light + self.exposure).clamp(0.0, 1.0) * self.blend;
                 let old = self.previous[at];
                 self.tones[at] = if old > 0

@@ -62,17 +62,15 @@ impl Palette {
         if extended {
             return step(self, direction);
         }
-        let current = Self::FLAGSHIP.iter().position(|&theme| theme == self);
-        current.map_or_else(
-            || {
-                if direction < 0 {
-                    Self::Mono
-                } else {
-                    Self::Acid
-                }
-            },
-            |index| Self::FLAGSHIP[(index as isize + direction).rem_euclid(6) as usize],
-        )
+        // A palette outside the flagship set enters the carousel at its near end.
+        let Some(index) = Self::FLAGSHIP.iter().position(|&theme| theme == self) else {
+            return if direction < 0 {
+                Self::Mono
+            } else {
+                Self::Acid
+            };
+        };
+        Self::FLAGSHIP[(index as isize + direction).rem_euclid(6) as usize]
     }
 
     pub fn name(self) -> &'static str {
