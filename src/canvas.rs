@@ -425,6 +425,9 @@ impl Picture {
                 });
             }
         });
+        if crisp {
+            straighten(&mut self.cells, view.w);
+        }
         true
     }
 
@@ -455,6 +458,56 @@ impl Picture {
         let view = self.view?;
         let inside = x >= 0 && y >= 0 && x < view.w && y < view.h;
         inside.then(|| self.cells[(y * view.w + x) as usize])
+    }
+}
+
+/// Move long upright edges to the nearest cell. A glyph that splits a cell down
+/// the middle can leave a pixel open at its top, and a post or a door frame made
+/// of them would come out dashed.
+fn straighten(cells: &mut [Cell], w: i32) {
+    const LONG: usize = 5;
+    let w = w as usize;
+    let h = cells.len() / w.max(1);
+    // The colours left and right of the split, and how far across it is.
+    let split = |cell: Cell| match cell.glyph {
+        '▎' => Some((cell.ink, cell.paper, 1)),
+        '▌' => Some((cell.ink, cell.paper, 2)),
+        '▊' => Some((cell.ink, cell.paper, 3)),
+        '▐' => Some((cell.paper, cell.ink, 2)),
+        _ => None,
+    };
+    for x in 0..w {
+        let mut y = 0;
+        while y < h {
+            let Some((_, _, at)) = split(cells[y * w + x]) else {
+                y += 1;
+                continue;
+            };
+            let same = |y: &usize| split(cells[y * w + x]).is_some_and(|cell| cell.2 == at);
+            let end = y + (y..h).take_while(same).count();
+            if end - y >= LONG {
+                for row in y..end {
+                    let i = row * w + x;
+                    let Some((left, right, _)) = split(cells[i]) else {
+                        continue;
+                    };
+                    // Halves always give way to the right, so that a line two
+                    // halves wide becomes one cell and not two or none.
+                    let keep_right = at <= 2;
+                    let (gone, beside) = if keep_right {
+                        (left, (x > 0).then(|| cells[i - 1]))
+                    } else {
+                        (right, (x + 1 < w).then(|| cells[i + 1]))
+                    };
+                    // A line thinner than a cell has nowhere else to go.
+                    let goes_on = beside.is_none_or(|cell| cell.ink == gone || cell.paper == gone);
+                    if goes_on || at == 2 {
+                        cells[i] = Cell::solid(if keep_right { right } else { left });
+                    }
+                }
+            }
+            y = end;
+        }
     }
 }
 
@@ -979,6 +1032,26 @@ mod tests {
         assert_eq!((glyph, ink), ('█', [1.0]));
         let (glyph, lower, upper) = fit(&sample(|_, y| y < 4));
         assert!(glyph == '▄' && lower == [0.0] && upper == [1.0]);
+    }
+
+    #[test]
+    fn long_upright_edges_move_to_whole_cells() {
+        let (dark, line) = (crate::theme::tone(0, 0.1), crate::theme::tone(0, 0.9));
+        // A line made of two halves in the middle of a field, six rows tall.
+        let row = [
+            Cell::solid(dark),
+            compose('▌', dark, line),
+            compose('▌', line, dark),
+            Cell::solid(dark),
+        ];
+        let mut cells = row.repeat(6);
+        straighten(&mut cells, 4);
+        let straight = [dark, line, dark, dark].map(Cell::solid);
+        assert_eq!(cells, straight.repeat(6));
+        // Anything shorter keeps its detail.
+        let mut cells = row.repeat(3);
+        straighten(&mut cells, 4);
+        assert_eq!(cells, row.repeat(3));
     }
 
     #[test]
