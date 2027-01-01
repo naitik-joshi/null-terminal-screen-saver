@@ -9,6 +9,7 @@ mod leviathan;
 mod liberty;
 mod mask;
 mod prism;
+mod trigger;
 mod vinyl;
 
 use crate::{
@@ -49,6 +50,7 @@ impl Exhibit {
             Self::World(World::Leviathan) => leviathan::scheme(),
             Self::World(World::Liberty) => liberty::scheme(),
             Self::World(World::Codec) => codec::scheme(),
+            Self::World(World::Trigger) => trigger::scheme(),
             _ => prism::scheme(),
         }
     }
@@ -64,6 +66,7 @@ impl Exhibit {
             Self::World(World::Leviathan) => Box::new(leviathan::Leviathan::new(&scheme)),
             Self::World(World::Liberty) => Box::new(liberty::Liberty::new(&scheme)),
             Self::World(World::Codec) => Box::new(codec::Codec::new(&scheme)),
+            Self::World(World::Trigger) => Box::new(trigger::Trigger::new(&scheme)),
             _ => Box::new(prism::Prism::new(&scheme)),
         }
     }
