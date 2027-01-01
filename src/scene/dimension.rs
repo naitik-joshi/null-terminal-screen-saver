@@ -1,346 +1,403 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::{
-    config::{DimensionObject, Palette},
+    canvas::{ease, lerp, smooth},
+    config::DimensionObject,
     terminal::Frame,
-    theme::{INK, Ink, RAMP, shade},
 };
 
 use super::SceneFrame;
 
-type Point = [f32; 3];
+type Vec3 = [f32; 3];
 
-struct Surface {
-    p: Point,
-    normal: Point,
+/// A mesh corner in the object's own space.
+#[derive(Clone, Copy)]
+struct Corner {
+    at: Vec3,
+    normal: Vec3,
+    /// Position on the surface, for the pattern carved into it.
+    u: f32,
+    v: f32,
 }
 
+/// The same corner on screen, with everything the surface needs to be lit.
 #[derive(Clone, Copy, Default)]
 struct Vertex {
     x: f32,
     y: f32,
     z: f32,
-    light: f32,
+    normal: Vec3,
+    u: f32,
+    v: f32,
+}
+
+struct Mesh {
+    corners: Vec<Corner>,
+    faces: Vec<[u32; 4]>,
 }
 
 #[derive(Default)]
 pub struct Dimension {
-    torus: Vec<Surface>,
-    sphere: Vec<Surface>,
-    cube: Vec<Surface>,
+    meshes: Option<[Mesh; 3]>,
     vertices: Vec<Vertex>,
     depth: Vec<f32>,
-    colors: Vec<Ink>,
-    mesh_size: usize,
-    pointer: f32,
+    light: Vec<f32>,
+    shown: usize,
+    arrival: f32,
     theta: f32,
     phi: f32,
+    /// Spin left over from dragging or a click, about each axis.
+    spin: (f32, f32),
+    last: Option<(i32, i32)>,
+    shock: f32,
     age: f32,
-    material: usize,
-    morph: f32,
 }
 
 impl Dimension {
     pub fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
-        let mesh_size = (f.h as usize / 3 + 28).clamp(32, 72);
-        if self.mesh_size != mesh_size {
-            self.mesh_size = mesh_size;
-            (self.torus, self.sphere, self.cube) = geometry(mesh_size);
-        }
-
-        self.age += ctx.dt;
-        let intensity = f32::from(ctx.config.intensity) * 0.01;
-        let pointer = ctx.mouse.map_or(0.0, |(x, _)| x as f32 / f.w as f32 - 0.5);
-        self.pointer += (pointer - self.pointer) * (ctx.dt * 3.1).min(1.0);
-        self.theta =
-            (self.theta + ctx.dt * (0.23 + intensity * 0.34 + ctx.audio.bass * 0.48)) % TAU;
-        self.phi = (self.phi + ctx.dt * (0.16 + ctx.audio.mids * 0.32 + self.pointer * 0.32)) % TAU;
-        let (sa, ca) = (self.theta + 0.37).sin_cos();
-        let (sb, cb) = (self.phi + 0.88).sin_cos();
-        let rotate = |[x, y, z]: Point| {
-            let v = x * sa + z * ca;
-            [x * ca - z * sa, y * cb - v * sb, y * sb + v * cb]
-        };
-
-        let phase = self.age % 12.0;
         let index = match ctx.config.dimension {
-            DimensionObject::Auto => 0,
-            DimensionObject::Torus => 0,
+            DimensionObject::Auto | DimensionObject::Torus => 0,
             DimensionObject::Sphere => 1,
             DimensionObject::Cube => 2,
         };
-        if self.material != index {
-            self.material = index;
-            self.morph = 0.0;
+        if self.shown != index {
+            self.shown = index;
+            self.arrival = 0.0;
         }
-        self.morph = (self.morph + ctx.dt * 2.5).min(1.0);
-        let ease = self.morph * self.morph * (3.0 - self.morph * 2.0);
-        let blend = ease.max(0.22);
-        let detailed = index < 2 && !ctx.config.ascii;
-        let sub = if detailed { 2 } else { 1 };
-        let rows = f.h * sub;
-        let cells = (f.w * rows) as usize;
-        self.depth.resize(cells, f32::NEG_INFINITY);
-        self.depth.fill(f32::NEG_INFINITY);
-        if detailed {
-            self.colors.resize(cells, INK);
-            self.colors.fill(INK);
-        }
-        let mesh = [&self.torus, &self.sphere, &self.cube][index];
-        let radius = (f.h as f32 * 0.40).min(f.w as f32 * 0.235).min(50.0);
-        let scale = radius * (0.82 + 0.23 * intensity + 0.16 * ctx.audio.beat + blend * 0.07);
-        let center = (f.w as f32 * 0.50, f.h as f32 * 0.46);
-        if f.w >= 30 && f.h >= 14 {
-            let rail = if ctx.config.ascii { '-' } else { '─' };
-            let tick = if ctx.config.ascii { '+' } else { '┼' };
-            for x in
-                (3..f.w - 3).filter(|x| (x - center.0 as i32).abs() as f32 > radius * 2.0 + 3.0)
-            {
-                f.put(
-                    x,
-                    center.1 as i32,
-                    if x % 9 == 0 { tick } else { rail },
-                    shade(3, 0.10),
-                );
-            }
-        }
-        let stride = if radius < 6.0 {
-            4
-        } else if radius < 10.0 {
-            2
-        } else {
-            1
-        };
-        let gradient = if ctx.config.ascii {
-            ['.', ':', '+', 'x', 'O', 'X', 'M', '@']
-        } else {
-            ['·', '⠂', '⠒', '+', '⠿', '░', '▒', '▓']
-        };
-        let deform = ctx.audio.treble * 0.11 + ctx.audio.beat * 0.032;
-        let deformation_phase = self.age * 1.2;
-        let exposure = 0.13 * ctx.audio.energy;
+        self.arrival = (self.arrival + ctx.dt * 1.4).min(1.0);
+        self.turn(f, ctx);
 
+        let meshes = self
+            .meshes
+            .get_or_insert_with(|| [torus(), sphere(), cube()]);
+        let mesh = &meshes[index];
+        let (w, rows) = ((f.w * 2) as usize, (f.h * 2) as usize);
+        self.depth.clear();
+        self.depth.resize(w * rows, f32::NEG_INFINITY);
+        self.light.clear();
+        self.light.resize(w * rows, 0.0);
+
+        let intensity = f32::from(ctx.config.intensity) * 0.01;
+        let settle = smooth(0.0, 1.0, self.arrival);
+        let radius = (f.h as f32 * 0.43).min(f.w as f32 * 0.24);
+        let scale = radius
+            * (0.80 + 0.14 * intensity + 0.12 * ctx.audio.beat + 0.10 * self.shock)
+            * (0.72 + 0.28 * settle);
+        let (cx, cy) = (f.w as f32 * 0.5, f.h as f32 * 0.49);
+        let (sa, ca) = self.theta.sin_cos();
+        let (sb, cb) = self.phi.sin_cos();
+        let rotate = |[x, y, z]: Vec3| {
+            let (x, z) = (x * ca - z * sa, x * sa + z * ca);
+            [x, y * cb - z * sb, y * sb + z * cb]
+        };
+        let ripple = ctx.audio.treble * 0.09 + ctx.audio.beat * 0.03 + self.shock * 0.07;
         self.vertices.clear();
-        for item in mesh.iter().step_by(if detailed { 1 } else { stride }) {
-            let [x, y, z] = rotate(item.p);
-            let [nx, ny, nz] = rotate(item.normal);
-            if !detailed && index < 2 && nz * (4.0 - z) < nx * x + ny * y - 0.08 {
-                continue;
-            }
+        self.vertices.extend(mesh.corners.iter().map(|corner| {
+            let swell = 1.0 + (corner.at[1] * 5.2 - self.age * 2.6).sin() * ripple;
+            let [x, y, z] = rotate(corner.at.map(|v| v * swell));
             let lens = 4.0 / (4.0 - z);
-            let bulge = if deform > 0.003 {
-                1.0 + (y * 3.1 + deformation_phase).sin() * deform
-            } else {
-                1.0
-            };
-            let dx = (center.0 + x * lens * scale * 1.94 * bulge).round() as i32;
-            let projected = center.1 + y * lens * scale;
-            let dy = if detailed {
-                (projected * 2.0 + 0.5).floor() as i32
-            } else {
-                projected.round() as i32
-            };
-            let light = if index == 2 {
-                0.42 + (z + 1.1) * 0.27
-            } else {
-                let diffuse = (nx * -0.57 + ny * -0.61 + nz * 0.55).max(0.0);
-                let specular = (nx * -0.30 + ny * -0.33 + nz * 0.89).max(0.0).powi(13);
-                let rim = (1.0 - nz.abs()).powi(3) * 0.14;
-                // A second, broad reflection rotates with the surface. Even the
-                // sphere has a readable turn under a stationary key light.
-                let sheen = (item.normal[0] * 0.76 + item.normal[2] * 0.65)
-                    .max(0.0)
-                    .powi(4);
-                0.13 + diffuse * 0.60 + specular * 0.38 + rim + sheen * 0.09
-            };
-            if detailed {
-                self.vertices.push(Vertex {
-                    x: center.0 + x * lens * scale * 1.94 * bulge,
-                    y: projected * 2.0,
-                    z,
-                    light,
-                });
-                continue;
+            Vertex {
+                // Quarter cells: two across for each column, two down for each row.
+                x: (cx + x * lens * scale * 1.97) * 2.0,
+                y: (cy + y * lens * scale) * 2.0,
+                z,
+                normal: rotate(corner.normal),
+                u: corner.u,
+                v: corner.v,
             }
-            if dx < 0 || dx >= f.w || dy < 0 || dy >= rows {
-                continue;
+        }));
+
+        let pulse = ctx.audio.beat * 0.8 + self.shock;
+        let hum = ctx.audio.energy * 0.16;
+        let shine = |normal: Vec3, u: f32, v: f32| {
+            let [nx, ny, nz] = normal;
+            let (groove, glow) = carve(index, u, v, nz, self.age);
+            let key = (nx * -0.52 - ny * 0.62 + nz * 0.58).max(0.0);
+            let fill = (nx * 0.70 + ny * 0.28 + nz * 0.25).max(0.0);
+            let gloss = (nx * -0.29 - ny * 0.35 + nz * 0.89).max(0.0);
+            let gloss = gloss * gloss * gloss * gloss;
+            let gloss = gloss * gloss * gloss;
+            let rim = (1.0 - nz.max(0.0)).powi(3) * 0.20;
+            let body = 0.07 + key * 0.56 + fill * 0.12 + rim + hum;
+            ((body * groove + gloss * 0.52 * groove) + glow * (0.10 + pulse * 0.75)) * settle
+        };
+        let mut raster = Raster {
+            w: w as i32,
+            rows: rows as i32,
+            depth: &mut self.depth,
+            light: &mut self.light,
+        };
+        for face in &mesh.faces {
+            let [a, b, c, d] = face.map(|i| self.vertices[i as usize]);
+            // Half of every closed mesh faces away. Skip it before any pixels.
+            if (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0.0 {
+                raster.triangle(a, b, c, &shine);
             }
-            let address = (dy * f.w + dx) as usize;
-            if z <= self.depth[address] {
-                continue;
+            if (c.x - a.x) * (d.y - a.y) - (c.y - a.y) * (d.x - a.x) > 0.0 {
+                raster.triangle(a, c, d, &shine);
             }
-            self.depth[address] = z;
-            let lane = if ctx.config.theme == Palette::Rgb {
-                (phase + z * 0.6 + 1.0) as usize % 5
-            } else if light > 0.88 {
-                4
-            } else if light > 0.60 {
-                0
-            } else if nz.abs() < 0.3 {
-                3
-            } else {
-                1
-            };
-            let tone = ((light + exposure) * 8.0).round() * 0.125;
-            let ink = shade(lane, tone * blend);
-            let ch = gradient[(light.clamp(0.0, 1.0) * (gradient.len() - 1) as f32) as usize];
-            f.put(dx, dy, ch, ink);
         }
-        if detailed {
-            let rings = self.vertices.len() / mesh_size;
-            let wrap = index == 0;
-            let mesh = &self.vertices;
-            let mut raster = Raster {
-                width: f.w,
-                rows,
-                depth: &mut self.depth,
-                tones: &mut self.colors,
-                blend,
-                exposure,
-                rainbow: (ctx.config.theme == Palette::Rgb).then_some(phase),
-            };
-            for slice in 0..mesh_size {
-                let a = slice * rings;
-                let b = (slice + 1) % mesh_size * rings;
-                for ring in 0..rings - usize::from(!wrap) {
-                    let next = (ring + 1) % rings;
-                    let [p, q, r, t] = [
-                        mesh[a + ring],
-                        mesh[b + ring],
-                        mesh[b + next],
-                        mesh[a + next],
-                    ];
-                    raster.triangle(p, q, r);
-                    raster.triangle(p, r, t);
-                }
+        for y in 0..f.h as usize {
+            let (top, bottom) = (y * 2 * w, (y * 2 + 1) * w);
+            for x in 0..f.w as usize {
+                let (a, b) = (x * 2, x * 2 + 1);
+                let light = [
+                    self.light[top + a],
+                    self.light[top + b],
+                    self.light[bottom + a],
+                    self.light[bottom + b],
+                ];
+                f.glow(x as i32, y as i32, light);
             }
-            for row in 0..f.h {
-                let top = (row * 2 * f.w) as usize;
-                let bottom = top + f.w as usize;
-                for x in 0..f.w as usize {
-                    let upper = self.colors[top + x];
-                    let lower = self.colors[bottom + x];
-                    if close_tones(upper, lower) {
-                        f.put(x as i32, row, '█', upper);
-                    } else if upper != INK && lower != INK {
-                        // Reduce narrow single-cell seams inside the surface while
-                        // retaining sub-cell detail at the lit limb and silhouette.
-                        let (hi, lo) = (upper.max(lower), upper.min(lower));
-                        if (hi - 1) / RAMP as Ink == (lo - 1) / RAMP as Ink {
-                            f.put(x as i32, row, '█', lo.midpoint(hi));
-                        } else {
-                            f.halves(x as i32, row, upper, lower);
-                        }
-                    } else if upper != INK || lower != INK {
-                        f.halves(x as i32, row, upper, lower);
-                    }
-                }
-            }
+        }
+    }
+
+    fn turn(&mut self, f: &Frame, ctx: &SceneFrame<'_>) {
+        self.age = (self.age + ctx.dt) % 4096.0;
+        let intensity = f32::from(ctx.config.intensity) * 0.01;
+        if let (Some(a), Some(b)) = (self.last, ctx.mouse) {
+            self.spin.0 -= (b.0 - a.0) as f32 * 6.0 / f.w as f32;
+            self.spin.1 -= (b.1 - a.1) as f32 * 3.6 / f.h as f32;
+        }
+        self.last = ctx.mouse;
+        if let Some((x, y)) = ctx.click {
+            self.spin.0 -= (x as f32 / f.w as f32 - 0.5) * 11.0;
+            self.spin.1 -= (y as f32 / f.h as f32 - 0.5) * 7.0;
+            self.shock = 1.0;
+        }
+        self.shock = ease(self.shock, 0.0, 3.4, ctx.dt);
+        self.spin.0 = ease(self.spin.0, 0.0, 1.5, ctx.dt).clamp(-9.0, 9.0);
+        self.spin.1 = ease(self.spin.1, 0.0, 1.5, ctx.dt).clamp(-9.0, 9.0);
+        let bass = ctx.audio.bass * 0.48;
+        self.theta = (self.theta + ctx.dt * (0.20 + intensity * 0.26 + bass + self.spin.0)) % TAU;
+        self.phi = (self.phi + ctx.dt * (0.15 + ctx.audio.mids * 0.30 + self.spin.1)) % TAU;
+    }
+}
+
+/// How deep the surface is cut at a point, and how much light the cut gives off.
+fn carve(object: usize, u: f32, v: f32, facing: f32, age: f32) -> (f32, f32) {
+    // Distance to the nearest line of a repeating grid, from 0 on it to 1 between.
+    let line = |at: f32| ((at - at.floor()) * 2.0 - 1.0).abs();
+    match object {
+        // Three channels wind round the ring.
+        0 => {
+            let cut = smooth(0.10, 0.20, 1.0 - line(u * 3.0 + v * 2.0));
+            (0.22 + 0.78 * cut, 1.0 - cut)
+        }
+        // Bands of weather on a slow marble.
+        1 => {
+            let swirl = (v * 21.0 + (u * TAU * 2.0 + v * 7.0).sin() * 1.3 + age * 0.10).sin();
+            let storm = (v * 47.0 + (u * TAU * 3.0 - v * 11.0).cos() * 1.9).sin();
+            (
+                0.74 + swirl * 0.34 + storm * 0.13,
+                (swirl * 0.5 + 0.5).powi(6) * 0.8,
+            )
+        }
+        // A cube of cubes.
+        _ => {
+            let seam = |at: f32| smooth(0.05, 0.13, (at * 3.0 - (at * 3.0).round()).abs());
+            // Seams on a face seen edge-on are too fine to draw, so they soften.
+            let seam = lerp(0.8, seam(u).min(seam(v)), smooth(0.16, 0.40, facing));
+            (0.10 + 0.90 * seam, 1.0 - seam)
         }
     }
 }
 
-// Rasterize connected mesh faces at half-row resolution. Both triangles
-// share projected edge coordinates, including the wraparound of the torus.
 struct Raster<'a> {
-    width: i32,
+    w: i32,
     rows: i32,
     depth: &'a mut [f32],
-    tones: &'a mut [Ink],
-    blend: f32,
-    exposure: f32,
-    rainbow: Option<f32>,
+    light: &'a mut [f32],
 }
 
 impl Raster<'_> {
-    fn triangle(&mut self, a: Vertex, b: Vertex, c: Vertex) {
-        let ux = b.x - a.x;
-        let uy = b.y - a.y;
-        let vx = c.x - a.x;
-        let vy = c.y - a.y;
+    fn triangle(
+        &mut self,
+        a: Vertex,
+        b: Vertex,
+        c: Vertex,
+        shine: &impl Fn(Vec3, f32, f32) -> f32,
+    ) {
+        let (ux, uy, vx, vy) = (b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
         let area = ux * vy - uy * vx;
         if area.abs() < 0.001 {
             return;
         }
         let inv = 1.0 / area;
         let left = a.x.min(b.x).min(c.x).ceil().max(0.0) as i32;
-        let right = (a.x.max(b.x).max(c.x).floor() as i32).min(self.width - 1);
+        let right = (a.x.max(b.x).max(c.x).floor() as i32).min(self.w - 1);
         let top = a.y.min(b.y).min(c.y).ceil().max(0.0) as i32;
         let bottom = (a.y.max(b.y).max(c.y).floor() as i32).min(self.rows - 1);
         for y in top..=bottom {
             let dy = y as f32 - a.y;
             for x in left..=right {
                 let dx = x as f32 - a.x;
-                let u = (dx * vy - dy * vx) * inv;
-                let v = (ux * dy - uy * dx) * inv;
-                if u < -0.0001 || v < -0.0001 || u + v > 1.0001 {
+                let p = (dx * vy - dy * vx) * inv;
+                let q = (ux * dy - uy * dx) * inv;
+                if p < -0.0001 || q < -0.0001 || p + q > 1.0001 {
                     continue;
                 }
-                let depth = a.z + u * (b.z - a.z) + v * (c.z - a.z);
-                let at = (y * self.width + x) as usize;
-                if depth <= self.depth[at] {
-                    continue;
+                let mix = |a: f32, b: f32, c: f32| a + p * (b - a) + q * (c - a);
+                let depth = mix(a.z, b.z, c.z);
+                let at = (y * self.w + x) as usize;
+                if depth > self.depth[at] {
+                    self.depth[at] = depth;
+                    let n: Vec3 =
+                        std::array::from_fn(|i| mix(a.normal[i], b.normal[i], c.normal[i]));
+                    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(0.01);
+                    self.light[at] = shine(
+                        n.map(|v| v / length),
+                        mix(a.u, b.u, c.u),
+                        mix(a.v, b.v, c.v),
+                    );
                 }
-                self.depth[at] = depth;
-                let light = a.light + u * (b.light - a.light) + v * (c.light - a.light);
-                let lane = match self.rainbow {
-                    Some(phase) => (phase + depth * 0.6 + 1.0) as usize % 5,
-                    None if light > 0.89 => 4,
-                    None if light > 0.60 => 0,
-                    None => 1,
-                };
-                let level = (light + self.exposure).clamp(0.0, 1.0) * self.blend;
-                self.tones[at] = shade(lane, level);
             }
         }
     }
 }
 
-fn close_tones(a: Ink, b: Ink) -> bool {
-    a != INK && b != INK && (a - 1) / RAMP as Ink == (b - 1) / RAMP as Ink && a.abs_diff(b) <= 3
+/// Stitch a grid of corners into faces. Both directions repeat their first
+/// corner at the end, so surface positions never jump across a face.
+fn stitch(across: usize, down: usize, corner: impl Fn(f32, f32) -> Corner) -> Mesh {
+    let corners: Vec<_> = (0..=across)
+        .flat_map(|i| (0..=down).map(move |j| (i, j)))
+        .map(|(i, j)| corner(i as f32 / across as f32, j as f32 / down as f32))
+        .collect();
+    let at = |i: usize, j: usize| (i * (down + 1) + j) as u32;
+    let faces = (0..across)
+        .flat_map(|i| (0..down).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            outward(
+                &corners,
+                [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)],
+            )
+        })
+        .collect();
+    Mesh { corners, faces }
 }
 
-fn geometry(segments: usize) -> (Vec<Surface>, Vec<Surface>, Vec<Surface>) {
-    let rings = (segments / 2).max(24);
-    let mut torus = Vec::with_capacity(segments * rings);
-    let mut sphere = Vec::with_capacity(segments * (rings + 1));
-    let mut cube = Vec::with_capacity(12 * (segments * 2 + 1));
-    let torus_ring: Vec<_> = (0..rings)
-        .map(|i| (i as f32 / rings as f32 * TAU).sin_cos())
-        .collect();
-    let sphere_ring: Vec<_> = (0..=rings)
-        .map(|i| (i as f32 / rings as f32 * PI).sin_cos())
-        .collect();
-    for segment in 0..segments {
-        let (sy, cy) = (segment as f32 / segments as f32 * TAU).sin_cos();
-        for &(sr, cr) in &torus_ring {
-            let r = 0.68 + 0.29 * cr;
-            torus.push(Surface {
-                p: [r * cy, 0.29 * sr, r * sy],
-                normal: [cr * cy, sr, cr * sy],
-            });
-        }
-        for &(sl, cl) in &sphere_ring {
-            let normal = [sl * cy, cl, sl * sy];
-            sphere.push(Surface {
-                p: normal.map(|x| x * 0.87),
-                normal,
-            });
-        }
+/// Order a face so that it winds the same way seen from outside, whatever the
+/// direction its surface was laid out in.
+fn outward(corners: &[Corner], face: [u32; 4]) -> [u32; 4] {
+    let [a, b, c, d] = face.map(|i| corners[i as usize]);
+    // Diagonals, because one edge shrinks to nothing at a pole.
+    let side = |p: Corner, q: Corner| -> Vec3 { std::array::from_fn(|i| q.at[i] - p.at[i]) };
+    let (u, v) = (side(a, c), side(b, d));
+    let normal = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let facing: f32 = (0..3)
+        .map(|i| normal[i] * (a.normal[i] + c.normal[i]))
+        .sum();
+    if facing < 0.0 {
+        [face[3], face[2], face[1], face[0]]
+    } else {
+        face
     }
+}
 
+fn torus() -> Mesh {
+    stitch(56, 24, |u, v| {
+        let (sy, cy) = (u * TAU).sin_cos();
+        let (sr, cr) = (v * TAU).sin_cos();
+        let r = 0.70 + 0.30 * cr;
+        Corner {
+            at: [r * cy, 0.30 * sr, r * sy],
+            normal: [cr * cy, sr, cr * sy],
+            u,
+            v,
+        }
+    })
+}
+
+fn sphere() -> Mesh {
+    stitch(44, 22, |u, v| {
+        let (sy, cy) = (u * TAU).sin_cos();
+        let (sl, cl) = (v * PI).sin_cos();
+        let normal = [sl * cy, cl, sl * sy];
+        Corner {
+            at: normal.map(|v| v * 0.90),
+            normal,
+            u,
+            v,
+        }
+    })
+}
+
+fn cube() -> Mesh {
+    let mut mesh = Mesh {
+        corners: Vec::new(),
+        faces: Vec::new(),
+    };
     for axis in 0..3 {
-        for a in [-0.64, 0.64] {
-            for b in [-0.64, 0.64] {
-                for t in 0..=segments * 2 {
-                    let mut p = [0.0; 3];
-                    p[axis] = (t as f32 / (segments * 2) as f32 - 0.5) * 1.28;
-                    p[(axis + 1) % 3] = a;
-                    p[(axis + 2) % 3] = b;
-                    cube.push(Surface { p, normal: p });
-                }
+        for side in [-1.0, 1.0] {
+            let first = mesh.corners.len() as u32;
+            let face = stitch(6, 6, |u, v| {
+                let mut at = [0.0; 3];
+                at[axis] = side * 0.60;
+                at[(axis + 1) % 3] = (u - 0.5) * 1.20;
+                at[(axis + 2) % 3] = (v - 0.5) * 1.20;
+                let mut normal = [0.0; 3];
+                normal[axis] = side;
+                Corner { at, normal, u, v }
+            });
+            mesh.corners.extend(face.corners);
+            mesh.faces
+                .extend(face.faces.iter().map(|face| face.map(|i| i + first)));
+        }
+    }
+    mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{audio::Signal, config::Config};
+
+    fn play(object: DimensionObject, ticks: usize, click: Option<usize>) -> (Frame, f32) {
+        let config = Config {
+            dimension: object,
+            ..Config::default()
+        };
+        let mut scene = Dimension::default();
+        let mut frame = Frame::new(120, 36);
+        for tick in 0..ticks {
+            frame.clear();
+            scene.draw(
+                &mut frame,
+                &SceneFrame {
+                    dt: 1.0 / 60.0,
+                    time: tick as f32 / 60.0,
+                    config: &config,
+                    audio: Signal::default(),
+                    mouse: None,
+                    click: (click == Some(tick)).then_some((110, 18)),
+                },
+            );
+        }
+        (frame, scene.theta)
+    }
+
+    #[test]
+    fn every_object_is_solid_from_any_side() {
+        for object in [
+            DimensionObject::Torus,
+            DimensionObject::Sphere,
+            DimensionObject::Cube,
+        ] {
+            for ticks in [60, 190, 420] {
+                let filled = play(object, ticks, None).0.occupied();
+                assert!(filled > 420, "{object:?} after {ticks}: {filled}");
             }
         }
     }
-    (torus, sphere, cube)
+
+    #[test]
+    fn a_click_sets_the_object_spinning() {
+        let calm = play(DimensionObject::Torus, 40, None).1;
+        let flicked = play(DimensionObject::Torus, 40, Some(5)).1;
+        assert!((calm - flicked).abs() > 1.0);
+    }
 }
