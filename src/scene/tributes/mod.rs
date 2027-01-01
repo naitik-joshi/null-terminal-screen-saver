@@ -4,6 +4,7 @@
 
 mod codec;
 mod curtain;
+mod fog;
 mod late_show;
 mod leviathan;
 mod liberty;
@@ -51,7 +52,7 @@ impl Exhibit {
             Self::World(World::Liberty) => liberty::scheme(),
             Self::World(World::Codec) => codec::scheme(),
             Self::World(World::Trigger) => trigger::scheme(),
-            _ => prism::scheme(),
+            Self::World(World::Fog) => fog::scheme(),
         }
     }
 
@@ -67,7 +68,7 @@ impl Exhibit {
             Self::World(World::Liberty) => Box::new(liberty::Liberty::new(&scheme)),
             Self::World(World::Codec) => Box::new(codec::Codec::new(&scheme)),
             Self::World(World::Trigger) => Box::new(trigger::Trigger::new(&scheme)),
-            _ => Box::new(prism::Prism::new(&scheme)),
+            Self::World(World::Fog) => Box::new(fog::Fog::new(&scheme)),
         }
     }
 
