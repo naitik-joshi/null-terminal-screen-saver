@@ -18,7 +18,7 @@ const CROWD: usize = 4;
 pub fn scheme() -> Scheme {
     Scheme::custom(
         0x060406,
-        [0xff5a52, 0xffd9a0, 0xe8343c, 0xa98d86, 0xfff1de],
+        [0xffc766, 0xffd9a0, 0xe8343c, 0xa98d86, 0xfff1de],
         &[
             (0x0d0204, 0xe02a34),
             (0x0a0706, 0xffe6b6),
