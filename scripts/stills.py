@@ -74,6 +74,9 @@ def main():
         if run.returncode:
             raise SystemExit(run.stdout[-3000:] + run.stderr[-3000:])
         print((Path(folder) / "summary.txt").read_text(), end="")
+        rows = Path(folder) / "rows.txt"
+        if rows.exists():
+            print("colour runs in each row:", rows.read_text())
         names = [case.split("|")[0].strip() for case in args.case]
         found = [path for name in names for path in sorted(Path(folder).glob(f"{name}-*.cells"))]
         tiles = [picture(path, args.cell, args.cell * 2) for path in found]
