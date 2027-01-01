@@ -8,6 +8,7 @@ use crate::{
         Picture, Point, Rgb, View, blend, disc, ease, hex, noise, quarters, segment, slab, smooth,
         stamp, turn,
     },
+    scene::hash,
     terminal::Frame,
     theme::{INK, Ink, Scheme, tone},
 };
@@ -27,6 +28,7 @@ pub fn scheme() -> Scheme {
             (0x0c0807, 0x7a482a),
             (0x1a1b20, 0xf6f8fc),
             (0x1a0505, 0xff4a36),
+            (0x0a1a10, 0x6fe08a),
         ],
     )
 }
@@ -36,6 +38,8 @@ const RADIUS: f32 = 35.5;
 const LABEL: f32 = 12.5;
 const PIVOT: Point = (45.0, -25.0);
 const ARM: f32 = 58.0;
+const SLIDER: f32 = 58.0;
+const METER: f32 = 49.5;
 const RINGS: usize = 19;
 /// 33⅓ turns a minute.
 const SPEED: f32 = 3.49;
@@ -65,22 +69,75 @@ pub struct Vinyl {
     wanted: f32,
     lift: f32,
     splash: Option<(f32, f32)>,
+    /// How far the dots on the rim have crept from where the strobe holds them.
+    creep: f32,
+    level: f32,
+    warp: f32,
 }
 
-fn deck(p: Point) -> Rgb {
+fn deck(p: Point, view: &View) -> Rgb {
     let wood = blend(hex(0x24150d), hex(0x120a07), smooth(-38.0, 38.0, p.1));
+    // Long grain, and a few knots it has to run around.
+    let knot = noise(p.0 * 0.035 + 5.0, p.1 * 0.11) * 9.0;
+    let grain = (p.1 * 0.55 + knot + (p.0 * 0.02).sin() * 2.0).sin();
+    let wood = blend(wood, hex(0x3d2416), smooth(0.35, 0.95, grain) * 0.34);
     let body = slab(p, (0.0, 0.0), (66.0, 38.6), 3.0);
     let mut color = if body < 0.0 { wood } else { hex(0x0c0807) };
     if body < 0.0 && body > -0.8 && p.1 < 0.0 {
         color = hex(0x5a3520);
     }
-    let platter = disc(p, CENTER, RADIUS + 1.6);
-    if platter < 0.0 {
-        color = hex(0x1b1c21);
+    let platter = disc(p, CENTER, RADIUS + 2.6);
+    if platter < 1.0 {
+        color = hex(0x0d0807);
     }
-    // The hollow the arm stands in.
-    if disc(p, PIVOT, 8.5) < 0.0 {
-        color = hex(0x160d09);
+    if platter < 0.0 {
+        color = hex(if platter > -0.7 { 0x6d7078 } else { 0x1b1c21 });
+    }
+    // A slider for the pitch and a slot for the meter beside it.
+    for (x, wide) in [(SLIDER, 1.1), (METER, 2.3)] {
+        let slot = slab(p, (x, 4.0), (wide, 14.0), 0.8);
+        if slot < 1.0 {
+            color = hex(0x3a2214);
+        }
+        if slot < 0.0 {
+            color = hex(0x0c0807);
+        }
+    }
+    if (p.0 - SLIDER - 4.2).abs() < 1.1
+        && ((p.1 - 4.0) / 3.5).rem_euclid(1.0) < 0.20
+        && (p.1 - 4.3).abs() < 14.4
+    {
+        color = hex(0x7a482a);
+    }
+    // Two keys for the speed, and the lamp that shows the motor is on.
+    for x in [-59.5, -53.5] {
+        let key = slab(p, (x, 32.6), (2.2, 1.9), 0.6);
+        if key < 0.8 {
+            color = hex(0x0c0807);
+        }
+        if key < 0.0 {
+            color = hex(if p.1 < 32.0 { 0x6d7078 } else { 0x3c3e45 });
+        }
+    }
+    // A shelf of other records, seen from their spines. Each is a whole number
+    // of columns wide, so the gaps between them stay clean.
+    if p.0 < -70.0 && p.1 > -31.0 && p.1 < 31.5 {
+        let key = hash((view.col(p.0) / 3.0).floor() as i32 as u32 ^ 0x51);
+        let top = -26.0 + (key % 5) as f32;
+        if p.1 > 29.0 {
+            color = hex(0x3a2214);
+        } else if p.1 > top {
+            let title = p.1 - top - 6.0 - (key >> 6 & 7) as f32;
+            let sleeves = [
+                0x3d1a10, 0x1c3836, 0x4a2c18, 0x3b2030, 0x2a2b31, 0x5a3520, 0x24150d,
+            ];
+            let sleeve = hex(sleeves[(key >> 8) as usize % sleeves.len()]);
+            color = if title.abs() < 1.0 + (key >> 4 & 3) as f32 {
+                blend(sleeve, hex(0xffe8c6), 0.42)
+            } else {
+                sleeve
+            };
+        }
     }
     color
 }
@@ -100,6 +157,9 @@ impl Vinyl {
             wanted: 31.0,
             lift: 1.0,
             splash: None,
+            creep: 0.0,
+            level: 0.0,
+            warp: 1.0,
         }
     }
 
@@ -225,6 +285,8 @@ impl Vinyl {
         while self.elapsed > 0.085 {
             self.elapsed -= 0.085;
             self.rings.rotate_right(1);
+            // A disc is never quite flat, so the light rocks as it turns.
+            self.warp = 1.0 + 0.10 * self.angle.sin();
             let hush = 0.20 + noise(ctx.time * 2.6, 3.0) * 0.34;
             self.rings[0] = hush + ctx.audio.energy * 0.9 + ctx.audio.beat * 0.5;
         }
@@ -272,15 +334,14 @@ impl Vinyl {
 impl Piece for Vinyl {
     fn draw(&mut self, f: &mut Frame, ctx: &SceneFrame<'_>) {
         let view = View::of(f);
-        self.picture.show(f, &view, deck);
+        self.picture.show(f, &view, |p| deck(p, &view));
         if self.view != Some(view) {
             self.polish(&view);
         }
         self.play(ctx, &view);
 
         let (s, c) = self.angle.sin_cos();
-        // A disc is never quite flat, so the light rocks as it turns.
-        let warp = 1.0 + 0.10 * s;
+        let warp = self.warp;
         let paint = |spot: &Spot| -> Ink {
             match spot.ring {
                 OFF => return INK,
@@ -324,13 +385,54 @@ impl Piece for Vinyl {
             );
         }
         self.arm(f, &view);
+        // Under a strobe the dots on the rim stand still at the right speed, and
+        // creep when a hand is on the record.
+        self.creep = (self.creep + (self.spin - SPEED) * ctx.dt).rem_euclid(TAU);
+        const DOTS: usize = 96;
+        for dot in 0..DOTS {
+            let angle = dot as f32 / DOTS as f32 * TAU + self.creep;
+            let (s, c) = angle.sin_cos();
+            let (x, y) = (CENTER.0 + c * (RADIUS + 1.1), CENTER.1 + s * (RADIUS + 1.1));
+            let light = 0.46 + 0.34 * (angle + 0.8).cos().abs();
+            f.speck(
+                (view.col(x) * 2.0) as i32,
+                (view.row(y) * 2.0) as i32,
+                tone(6, light),
+            );
+        }
+        self.arm(f, &view);
+        // The knob rides up and down with the real speed of the disc.
+        let knob = 4.0 - (self.spin / SPEED - 1.0).clamp(-1.0, 1.0) * 11.0;
+        stamp(
+            f,
+            &view,
+            (SLIDER - 4.0, knob - 3.0, SLIDER + 4.0, knob + 3.0),
+            |p| slab(p, (SLIDER, knob), (2.9, 1.5), 0.5),
+            |p| tone(6, if p.1 < knob { 0.72 } else { 0.40 }),
+        );
+        // Lamps climb with the loudness, green to red.
+        let heard = (ctx.audio.energy * 1.25 + ctx.audio.beat * 0.25).min(1.0);
+        let rate = if heard > self.level { 22.0 } else { 5.0 };
+        self.level = ease(self.level, heard, rate, ctx.dt);
+        for lamp in 0..10 {
+            let y = 16.2 - lamp as f32 * 2.72;
+            let on = self.level * 10.0 > lamp as f32 + 0.3;
+            let lane = [8, 8, 8, 8, 8, 8, 4, 4, 7, 7][lamp];
+            stamp(
+                f,
+                &view,
+                (METER - 3.0, y - 2.0, METER + 3.0, y + 2.0),
+                |p| slab(p, (METER, y), (1.7, 0.86), 0.0),
+                |_| tone(lane, if on { 1.0 } else { 0.16 }),
+            );
+        }
         // The strobe beside the platter keeps time with the beat.
         let lamp = 0.45 + ctx.audio.beat * 0.55;
         stamp(
             f,
             &view,
-            (-62.0, 30.0, -54.0, 37.0),
-            |p| disc(p, (-58.0, 33.0), 1.9),
+            (-64.0, 22.0, -54.0, 30.0),
+            |p| disc(p, (-59.5, 26.0), 1.7),
             |_| tone(7, lamp),
         );
     }
