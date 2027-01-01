@@ -313,6 +313,23 @@ fn swatches(
                 Color::White,
             ],
         ),
+        // Fire has to get brighter all the way down.
+        Palette::Mono if scene == Some(Mode::Inferno) => (
+            [
+                (190, 194, 203),
+                (148, 153, 166),
+                (128, 133, 147),
+                (226, 228, 233),
+                (255, 255, 255),
+            ],
+            [
+                Color::Grey,
+                Color::Grey,
+                Color::Grey,
+                Color::White,
+                Color::White,
+            ],
+        ),
         Palette::Mono => (
             [
                 (222, 224, 228),
@@ -956,6 +973,25 @@ mod tests {
         for step in 2..=48 {
             let at = |step: u32| bright(flow(step as f32 / 48.0));
             assert!(at(step).abs_diff(at(step - 1)) < 90);
+        }
+    }
+
+    #[test]
+    fn fire_gets_brighter_towards_its_heart() {
+        for palette in [
+            Palette::Acid,
+            Palette::MochaDark,
+            Palette::Ember,
+            Palette::Mono,
+        ] {
+            let scheme = scheme(palette, Mode::Inferno, None);
+            let mut last = 0.0;
+            for step in 0..=12 {
+                let (r, g, b) = scheme.scene[step * (SCENE_LEVELS - 1) / 12];
+                let light = f32::from(r) * 0.3 + f32::from(g) * 0.59 + f32::from(b) * 0.11;
+                assert!(light > last, "{palette:?} dims at step {step}");
+                last = light;
+            }
         }
     }
 
