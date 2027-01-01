@@ -1,11 +1,11 @@
 use clap::ValueEnum;
 
-use crate::config::{Config, DimensionObject, Mode, SpectrumStyle, step};
+use crate::config::{Config, DimensionObject, Mode, Record, SpectrumStyle, World, step};
 
 #[derive(Default)]
 pub struct Cycle {
     main: f32,
-    elapsed: [f32; 2],
+    elapsed: [f32; 4],
     shown: usize,
 }
 
@@ -55,6 +55,8 @@ fn variant_slot(scene: Mode) -> Option<(usize, usize)> {
     match scene {
         Mode::Spectrum => Some((0, SpectrumStyle::value_variants().len())),
         Mode::Dimension => Some((1, 3)),
+        Mode::Records => Some((2, Record::value_variants().len())),
+        Mode::Worlds => Some((3, World::value_variants().len())),
         _ => None,
     }
 }
@@ -70,6 +72,14 @@ fn swap_variant(config: &mut Config, slot: usize, direction: isize) -> &'static 
             Ribbon => "Ribbon",
             Terrain => "Terrain",
         };
+    }
+    if slot == 2 {
+        config.record = step(config.record, direction);
+        return config.record.name();
+    }
+    if slot == 3 {
+        config.world = step(config.world, direction);
+        return config.world.name();
     }
     let current = match config.dimension {
         Auto | Torus => 0,

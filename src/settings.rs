@@ -28,6 +28,8 @@ enum Field {
     SpectrumColor,
     SpectrumPalette,
     Dimension,
+    Record,
+    World,
     Cycle,
     Interval,
     VariantCycle,
@@ -72,6 +74,8 @@ const FIELDS: &[Field] = &[
     Field::SpectrumColor,
     Field::SpectrumPalette,
     Field::Dimension,
+    Field::Record,
+    Field::World,
     Field::Audio,
     Field::Sensitivity,
     Field::Clock,
@@ -103,6 +107,8 @@ impl Field {
             | Self::SpectrumColor
             | Self::SpectrumPalette
             | Self::Dimension
+            | Self::Record
+            | Self::World
             | Self::Cycle
             | Self::Interval
             | Self::VariantCycle
@@ -154,6 +160,8 @@ impl Field {
             Self::SpectrumColor => "Spectrum color",
             Self::SpectrumPalette => "Spectrum accents",
             Self::Dimension => "Dimension object",
+            Self::Record => "Records piece",
+            Self::World => "Worlds place",
             Self::Cycle => "Cycle scenes",
             Self::Interval => "Scene interval",
             Self::VariantCycle => "Cycle variants",
@@ -204,6 +212,8 @@ impl Field {
                 config.spectrum_palette = step(config.spectrum_palette, direction)
             }
             Self::Dimension => config.dimension = step(config.dimension, direction),
+            Self::Record => config.record = step(config.record, direction),
+            Self::World => config.world = step(config.world, direction),
             Self::Cycle => config.cycle = !config.cycle,
             Self::Interval => {
                 config.cycle_seconds = adjust(i32::from(config.cycle_seconds), 5, 5, 3600) as u16
@@ -277,6 +287,8 @@ impl Field {
             Self::SpectrumColor => display_choice(config.spectrum_color, out),
             Self::SpectrumPalette => display_choice(config.spectrum_palette, out),
             Self::Dimension => display_choice(config.dimension, out),
+            Self::Record => out.push_str(config.record.name()),
+            Self::World => out.push_str(config.world.name()),
             Self::Cycle => out.push_str(on(config.cycle)),
             Self::Interval => {
                 let _ = write!(out, "{} s", config.cycle_seconds);
@@ -408,6 +420,8 @@ impl Settings {
             spectrum_color,
             spectrum_palette,
             dimension,
+            record,
+            world,
             cycle,
             cycle_seconds,
             variant_cycle,
@@ -666,7 +680,10 @@ impl Settings {
                 "Enter Accept text  /  Esc Undo text"
             } else if matches!(FIELDS[self.cursor], Field::Weather | Field::WeatherLocation) {
                 "Ctrl+S enables Open-Meteo requests for this location"
-            } else if matches!(FIELDS[self.cursor], Field::Spectrum | Field::Dimension) {
+            } else if matches!(
+                FIELDS[self.cursor],
+                Field::Spectrum | Field::Dimension | Field::Record | Field::World
+            ) {
                 "In the scene, V next variant / Shift+V previous"
             } else if matches!(FIELDS[self.cursor], Field::Audio) {
                 "Ctrl+A Try system audio / Ctrl+S keep setup"
