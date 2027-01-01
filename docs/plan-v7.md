@@ -59,6 +59,10 @@ Everything that visibly moves is drawn at 60 frames a second, by default, on bat
 | Trigger | Devil May Cry | A red moon, cathedral spires and a style rank that has to be earned. | Cut / devil trigger |
 | Fog | Silent Hill 2 | A lakeside road with something standing in it. | Flashlight / radio |
 
+## What building it taught
+
+The second row of the audit table was only half right. Terminal.app repaints every row between the first change and the last, and what it charges for in those rows is changes of style, not area. Flat pictures in few colours are therefore the cheap ones, which suits them. Two colours written as one style turned out to be the largest saving of all. [Measurements](performance-v7.md)
+
 ## Order of work
 
 Engine first, so every new picture is drawn on the cheap path from the start. Then the existing scenes, Records, Worlds and the interface. Each round ends with rendered stills, an energy run and the full test suite.
