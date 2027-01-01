@@ -138,6 +138,19 @@ def emulator():
     return None
 
 
+def resting(terminal, seconds=1.0):
+    """What the terminal spends on everything else, such as its other windows."""
+    sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+    sys.stdout.flush()
+    time.sleep(0.3)
+    before, origin = usage(terminal), time.monotonic()
+    time.sleep(seconds)
+    idle = spent(before, usage(terminal), time.monotonic() - origin)
+    sys.stdout.write("\x1b[?25h\x1b[?1049l")
+    sys.stdout.flush()
+    return idle
+
+
 def visible(binaries, args):
     terminal = emulator()
     if terminal is None or not sys.stdout.isatty():
@@ -147,13 +160,7 @@ def visible(binaries, args):
     sys.stdout.flush()
     time.sleep(0.8)
     rows = []
-    sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
-    sys.stdout.flush()
-    before, origin = usage(terminal), time.monotonic()
-    time.sleep(min(args.seconds, 4))
-    idle = spent(before, usage(terminal), time.monotonic() - origin)
-    sys.stdout.write("\x1b[?25h\x1b[?1049l")
-    sys.stdout.flush()
+    idle = resting(terminal)
     with tempfile.TemporaryDirectory(prefix="null-energy-") as tmp:
         folder = Path(tmp)
         report = folder / "report.json"
@@ -173,10 +180,16 @@ def visible(binaries, args):
                     app.terminate()
                     app.wait(timeout=4)
                 cost = spent(first[0], last[0], seconds)
+                # Other windows change what they do, so idle is taken on both sides.
+                after = resting(terminal)
+                rest = {key: (idle[key] + after[key]) / 2 for key in ("mw", "minstr_s")}
+                drift = round(after["minstr_s"] - idle["minstr_s"])
+                idle = after
                 rows.append(dict(
                     case=case, build=name, grid=list(os.get_terminal_size()),
                     app=spent(first[1], last[1], seconds), terminal=cost,
-                    total_mw=round(spent(first[1], last[1], seconds)["mw"] + cost["mw"] - idle["mw"], 1),
+                    total_mw=round(spent(first[1], last[1], seconds)["mw"] + cost["mw"] - rest["mw"], 1),
+                    terminal_work=round(cost["minstr_s"] - rest["minstr_s"]), idle_drift=drift,
                     **traffic(report, args),
                 ))
                 save(args, {"terminal": os.environ.get("TERM_PROGRAM"), "idle": idle, "cases": rows})
