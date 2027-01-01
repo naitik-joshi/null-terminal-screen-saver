@@ -678,6 +678,250 @@ fn split(above: Ink, below: Ink, at: f32) -> Cell {
     }
 }
 
+/// A grid of square dots for fine drawing, two across and four down in every
+/// cell. Each cell then takes the one glyph that loses the least.
+#[derive(Default)]
+pub struct Raster {
+    pub w: i32,
+    pub h: i32,
+    dots: Vec<Ink>,
+}
+
+/// Parts of a 2×4 cell a glyph can fill, from the top left dot across and down.
+const DOTS: [(u8, char); 8] = [
+    (0b1100_0000, '▂'),
+    (0b1111_0000, '▄'),
+    (0b1111_1100, '▆'),
+    (0b0101_0101, '▌'),
+    (0b0000_0101, '▘'),
+    (0b0000_1010, '▝'),
+    (0b0101_0000, '▖'),
+    (0b1010_0000, '▗'),
+];
+
+impl Raster {
+    /// Match the screen and start empty.
+    pub fn begin(&mut self, f: &Frame) {
+        (self.w, self.h) = (f.w * 2, f.h * 4);
+        self.dots.clear();
+        self.dots.resize((self.w * self.h) as usize, INK);
+    }
+
+    pub fn dot(&mut self, x: i32, y: i32, ink: Ink) {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.dots[(y * self.w + x) as usize] = ink;
+        }
+    }
+
+    /// Every dot in reading order, for shapes that cover the screen.
+    pub fn dots(&mut self) -> &mut [Ink] {
+        &mut self.dots
+    }
+
+    /// A stroke between two points, with a colour for each place along it.
+    pub fn line(&mut self, a: Point, b: Point, ink: impl Fn(f32) -> Ink) {
+        let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().min(4_096.0);
+        for step in 0..=steps as i32 {
+            let t = step as f32 / steps.max(1.0);
+            let (x, y) = (lerp(a.0, b.0, t), lerp(a.1, b.1, t));
+            self.dot(x.floor() as i32, y.floor() as i32, ink(t));
+        }
+    }
+
+    /// Put the drawing on screen. Empty dots show whatever is there already.
+    pub fn show(&self, f: &mut Frame) {
+        for y in 0..f.h {
+            for x in 0..f.w {
+                let first = ((y * 4) * self.w + x * 2) as usize;
+                let wide = self.w as usize;
+                let dots: [Ink; 8] =
+                    std::array::from_fn(|i| self.dots[first + i / 2 * wide + i % 2]);
+                if dots != [INK; 8] {
+                    let below = f.cell(x, y).map_or(INK, Cell::base);
+                    f.set(x, y, gather(dots, below));
+                }
+            }
+        }
+    }
+}
+
+/// One cell for eight dots. Two colours stay, and any other joins the closer.
+fn gather(dots: [Ink; 8], below: Ink) -> Cell {
+    let dots = dots.map(|ink| if ink == INK { below } else { ink });
+    let count = |ink: Ink| dots.iter().filter(|&&dot| dot == ink).count();
+    let first = dots[0];
+    if dots == [first; 8] {
+        return Cell::solid(first);
+    }
+    let most = dots.iter().copied().max_by_key(|&ink| count(ink));
+    let most = most.unwrap_or(first);
+    let light = crate::theme::light_of;
+    // Of the rest, what stands out the most is what an eye would miss.
+    let worth = |ink: Ink| count(ink) as f32 * (0.15 + (light(ink) - light(most)).abs());
+    let rest = dots.iter().copied().filter(|&ink| ink != most);
+    let other = rest.max_by(|&a, &b| worth(a).total_cmp(&worth(b)));
+    let other = other.unwrap_or(first);
+    let mask = (0..8).fold(0_u8, |mask, i| {
+        let near = |ink: Ink| (light(dots[i]) - light(ink)).abs();
+        let joins = dots[i] == other || dots[i] != most && near(other) < near(most);
+        mask | u8::from(joins) << i
+    });
+    let lit = mask.count_ones();
+    if lit == 7 {
+        return Cell::solid(other);
+    }
+    // One bright dot shows, and one dark dot in a bright cell does not.
+    if lit == 1 && light(other) < light(most) {
+        return Cell::solid(most);
+    }
+    // A hairline through the middle has a glyph of its own.
+    if mask == 0b0000_1100 || mask == 0b0011_0000 {
+        return compose('━', other, most);
+    }
+    let (wrong, glyph, turned) = DOTS
+        .iter()
+        .flat_map(|&(shape, glyph)| {
+            let wrong = (mask ^ shape).count_ones();
+            [(wrong, glyph, false), (8 - wrong, glyph, true)]
+        })
+        .min_by_key(|&(wrong, ..)| wrong)
+        .unwrap_or((8, ' ', false));
+    match (turned, wrong) {
+        (true, _) => compose(glyph, most, other),
+        (false, _) => compose(glyph, other, most),
+    }
+}
+
+/// Something small and bright that flies, falls and goes out.
+#[derive(Clone, Copy)]
+pub struct Spark {
+    /// Position in columns and half rows, like everything else drawn here.
+    pub at: Point,
+    pub speed: Point,
+    pub age: f32,
+    pub life: f32,
+    pub seed: u32,
+}
+
+impl Spark {
+    /// A steady random number from 0 to 1 for each of a few purposes.
+    pub fn chance(&self, purpose: u32) -> f32 {
+        (hash(self.seed ^ purpose.wrapping_mul(0x9e37)) >> 8 & 0xffff) as f32 / 65_535.0
+    }
+}
+
+#[derive(Default)]
+pub struct Sparks {
+    list: Vec<Spark>,
+    thrown: u32,
+}
+
+impl Sparks {
+    /// The most that ever fly at once.
+    const MOST: usize = 220;
+
+    pub fn throw(&mut self, at: Point, speed: Point, life: f32) {
+        self.thrown = self.thrown.wrapping_add(1);
+        if self.list.len() < Self::MOST {
+            self.list.push(Spark {
+                at,
+                speed,
+                age: 0.0,
+                life,
+                seed: hash(self.thrown),
+            });
+        }
+    }
+
+    /// Throw one in a random direction within `spread` of a turn around `aim`.
+    pub fn burst(&mut self, at: Point, count: usize, speed: f32, life: f32) {
+        for _ in 0..count {
+            let seed = hash(self.thrown.wrapping_mul(2_654_435_761));
+            let part = |shift: u32| (seed >> shift & 1023) as f32 / 1023.0;
+            let (sin, cos) = (part(0) * std::f32::consts::TAU).sin_cos();
+            let pace = speed * (0.25 + part(10) * 0.75);
+            self.throw(at, (cos * pace, sin * pace), life * (0.5 + part(20) * 0.5));
+        }
+    }
+
+    /// Move everything on. `fall` pulls down, or up if it is negative.
+    pub fn fly(&mut self, dt: f32, fall: f32, drag: f32) {
+        let keep = (-drag * dt).exp();
+        for spark in &mut self.list {
+            spark.age += dt;
+            spark.speed = (spark.speed.0 * keep, spark.speed.1 * keep + fall * dt);
+            spark.at.0 += spark.speed.0 * dt;
+            spark.at.1 += spark.speed.1 * dt;
+        }
+        self.list.retain(|spark| spark.age < spark.life);
+    }
+
+    pub fn draw(&self, f: &mut Frame, ink: impl Fn(&Spark) -> Ink) {
+        for spark in &self.list {
+            let ink = ink(spark);
+            if ink != INK {
+                f.speck(
+                    (spark.at.0 * 2.0).floor() as i32,
+                    spark.at.1.floor() as i32,
+                    ink,
+                );
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
+/// One column of the screen in eighths of a row. Shapes are filled in from back
+/// to front and the finished column is put on screen in one go.
+#[derive(Default)]
+pub struct Pillar {
+    slots: Vec<Ink>,
+    used: std::ops::Range<usize>,
+    layers: Vec<(f32, Ink)>,
+}
+
+impl Pillar {
+    pub fn begin(&mut self, f: &Frame) {
+        self.slots.clear();
+        self.slots.resize(f.h as usize * 8, INK);
+        self.used = self.slots.len()..0;
+    }
+
+    /// Colour everything between two heights, given in rows from the top.
+    pub fn fill(&mut self, top: f32, bottom: f32, ink: Ink) {
+        let slot = |at: f32| ((at * 8.0).round().max(0.0) as usize).min(self.slots.len());
+        let (from, to) = (slot(top), slot(bottom));
+        if from < to {
+            self.slots[from..to].fill(ink);
+            self.used = self.used.start.min(from)..self.used.end.max(to);
+        }
+    }
+
+    pub fn show(&mut self, f: &mut Frame, x: i32) {
+        self.layers.clear();
+        let mut last = None;
+        for slot in self.used.clone() {
+            if last != Some(self.slots[slot]) {
+                last = Some(self.slots[slot]);
+                self.layers.push((slot as f32 / 8.0, self.slots[slot]));
+            }
+        }
+        if last.is_some() {
+            self.layers.push((self.used.end as f32 / 8.0, INK));
+            strata(f, x, &self.layers);
+            self.slots[self.used.clone()].fill(INK);
+            self.used = self.slots.len()..0;
+        }
+    }
+}
+
 /// The best glyph for four quarters that hold at most a few different colours.
 pub fn quarters(inks: [Ink; 4]) -> Cell {
     let first = inks[0];
@@ -708,6 +952,40 @@ mod tests {
         assert_eq!((glyph, ink), ('█', [1.0]));
         let (glyph, lower, upper) = fit(&sample(|_, y| y < 4));
         assert!(glyph == '▄' && lower == [0.0] && upper == [1.0]);
+    }
+
+    #[test]
+    fn eight_dots_become_the_closest_glyph() {
+        let (bright, dim) = (shade(0, 1.0), shade(1, 0.3));
+        let cell = |lit: &[usize], ink: Ink, below: Ink| {
+            let mut dots = [INK; 8];
+            lit.iter().for_each(|&i| dots[i] = ink);
+            gather(dots, below)
+        };
+        let shown = |cell: Cell| (cell.glyph, cell.ink, cell.paper);
+        assert_eq!(shown(cell(&[4, 5, 6, 7], bright, INK)), ('▄', bright, INK));
+        assert_eq!(shown(cell(&[6, 7], bright, dim)), ('▂', bright, dim));
+        assert_eq!(shown(cell(&[2, 3], bright, dim)), ('━', bright, dim));
+        // A single dot is never lost, and neither is a single gap's neighbour.
+        assert_ne!(cell(&[3], bright, INK), Cell::solid(INK));
+        assert_eq!(
+            cell(&[0, 1, 2, 3, 4, 5, 6], bright, INK),
+            Cell::solid(bright)
+        );
+        let top = cell(&[0, 1], bright, INK);
+        assert_eq!((top.glyph, top.paper), ('▆', bright));
+    }
+
+    #[test]
+    fn sparks_fly_fall_and_go_out() {
+        let mut sparks = Sparks::default();
+        sparks.burst((40.0, 20.0), 30, 20.0, 1.0);
+        let mut frame = Frame::new(80, 24);
+        sparks.fly(0.4, 9.0, 0.5);
+        sparks.draw(&mut frame, |_| shade(0, 1.0));
+        assert!(frame.occupied() > 8);
+        (0..60).for_each(|_| sparks.fly(0.05, 9.0, 0.5));
+        assert!(sparks.is_empty());
     }
 
     #[test]
