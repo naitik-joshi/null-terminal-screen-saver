@@ -134,6 +134,12 @@ impl Frame {
         inside.then(|| self.cells[(y * self.w + x) as usize])
     }
 
+    /// Whether block art already covers part of this cell.
+    pub fn lit(&self, x: i32, y: i32) -> bool {
+        self.cell(x, y)
+            .is_some_and(|cell| cell.paper != INK || QUARTERS[1..].contains(&cell.glyph))
+    }
+
     pub fn set(&mut self, x: i32, y: i32, cell: Cell) {
         if let Some(slot) = self.at(x, y) {
             *slot = cell;
@@ -169,11 +175,13 @@ impl Frame {
         }
     }
 
+    #[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
     pub fn halves(&mut self, x: i32, y: i32, upper: Ink, lower: Ink) {
         self.set(x, y, half_cell(upper, lower));
     }
 
     /// Paint one vertical half-pixel, preserving the opposite half.
+    #[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
     pub fn half(&mut self, x: i32, sub_y: i32, ink: Ink) {
         if sub_y < 0 {
             return;
@@ -186,6 +194,36 @@ impl Frame {
                 half_cell(ink, lower)
             } else {
                 half_cell(upper, ink)
+            };
+        }
+    }
+
+    /// Add a fine dot, on a grid of two by four dots in every cell.
+    pub fn dot(&mut self, sub_x: i32, sub_y: i32, ink: Ink) {
+        const BITS: [u32; 8] = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80];
+        // The fonts Terminal.app uses have no Braille, and each borrowed glyph
+        // costs it as much as a whole run. These three dots are always there.
+        const PLAIN: [char; 8] = [' ', '˙', '·', ':', '.', ':', ':', ':'];
+        if sub_x < 0 || sub_y < 0 {
+            return;
+        }
+        if let Some(cell) = self.at(sub_x / 2, sub_y / 4) {
+            let (x, y) = (sub_x % 2, sub_y % 4);
+            let glyph = if braille() {
+                let bit = BITS[(y * 2 + x) as usize];
+                match cell.glyph {
+                    glyph @ '\u{2800}'..='\u{28ff}' => char::from_u32(glyph as u32 | bit),
+                    _ => char::from_u32(0x2800 | bit),
+                }
+                .unwrap_or('·')
+            } else {
+                let held = PLAIN.iter().position(|&dot| dot == cell.glyph);
+                PLAIN[held.unwrap_or(0) | [1, 2, 2, 4][y as usize]]
+            };
+            *cell = Cell {
+                glyph,
+                ink,
+                paper: cell.base(),
             };
         }
     }
@@ -227,6 +265,11 @@ impl Frame {
     /// along the scene's gradient. Twice the width of half blocks for the same
     /// number of cells.
     pub fn glow(&mut self, x: i32, y: i32, light: [f32; 4]) {
+        self.mosaic(x, y, light, flow);
+    }
+
+    /// The same, with brightness mapped to colour by the caller.
+    pub fn mosaic(&mut self, x: i32, y: i32, light: [f32; 4], ink: impl Fn(f32) -> Ink) {
         let (mut low, mut high) = (light[0], light[0]);
         for value in &light[1..] {
             low = low.min(*value);
@@ -236,7 +279,7 @@ impl Frame {
             return;
         }
         let cell = if high - low < 0.055 {
-            Cell::solid(flow(light.iter().sum::<f32>() * 0.25))
+            Cell::solid(ink(light.iter().sum::<f32>() * 0.25))
         } else {
             let middle = (low + high) * 0.5;
             let (mut mask, mut lit, mut dark) = (0_usize, 0.0, 0.0);
@@ -249,12 +292,13 @@ impl Frame {
                 }
             }
             let count = mask.count_ones() as f32;
-            shape(mask, flow(lit / count), flow(dark / (4.0 - count)))
+            shape(mask, ink(lit / count), ink(dark / (4.0 - count)))
         };
         self.set(x, y, cell);
     }
 
     /// Copy a finished picture of the same size.
+    #[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
     pub fn blit(&mut self, source: &[Cell]) {
         self.cells.copy_from_slice(source);
     }
@@ -275,7 +319,7 @@ impl Frame {
                 glyph if glyph.is_ascii_graphic() => glyph,
                 '│' | '┃' | '╵' => '|',
                 '─' | '━' => '-',
-                '·' | '•' => '.',
+                '·' | '•' | '\u{2800}'..='\u{28ff}' => '.',
                 '╭' | '╮' | '╰' | '╯' | '✦' | '◆' | '◈' => '+',
                 _ => b" .,:;+=oxO#%@"[(covered * 12.0) as usize] as char,
             };
@@ -313,6 +357,23 @@ impl Frame {
         }
     }
 
+    /// Text laid over the picture instead of cutting a box out of it.
+    pub fn caption(&mut self, x: i32, y: i32, text: &str, width: i32, ink: Ink, ascii: bool) {
+        for (index, glyph) in text
+            .chars()
+            .filter(|ch| safe_char(*ch))
+            .take(width.max(0) as usize)
+            .enumerate()
+        {
+            let glyph = if ascii && !glyph.is_ascii() {
+                '?'
+            } else {
+                glyph
+            };
+            self.over(x + index as i32, y, glyph, ink);
+        }
+    }
+
     pub fn erase(&mut self, x: i32, y: i32, width: i32, height: i32) {
         for row in y.max(0)..(y + height).min(self.h) {
             let start = (row * self.w + x.clamp(0, self.w)) as usize;
@@ -321,6 +382,7 @@ impl Frame {
         }
     }
 
+    #[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
     pub fn copy_from(&mut self, source: &Self) {
         self.cells.copy_from_slice(&source.cells);
     }
@@ -365,6 +427,7 @@ pub fn shape(mask: usize, ink: Ink, rest: Ink) -> Cell {
     }
 }
 
+#[allow(dead_code)] // for the tribute scenes in docs/plan-v7.md
 fn half_cell(upper: Ink, lower: Ink) -> Cell {
     shape(
         if upper == INK { 12 } else { 3 },
@@ -812,6 +875,9 @@ pub struct Renderer {
     /// More frames are on the way, so mild changes may wait their turn.
     pub patient: bool,
     offset: usize,
+    /// First and last rows the previous probe changed.
+    #[cfg(test)]
+    span: (usize, usize),
     origin: (u16, u16),
     painting: bool,
     pub stats: Transport,
@@ -829,6 +895,8 @@ impl Renderer {
             turn: 0,
             patient: false,
             offset: 0,
+            #[cfg(test)]
+            span: (0, 0),
             origin: viewport_origin(w, h),
             painting: false,
             stats: Transport::default(),
@@ -907,26 +975,36 @@ impl Renderer {
         self.encode(frame, colors);
         self.offset = self.bytes.len();
         let w = frame.w as usize;
-        let (mut rows, mut flat, mut drawn) = (0, 0, 0);
-        for (row, old) in self.previous.cells.chunks(w).zip(before.chunks(w)) {
-            if row == old {
-                continue;
-            }
-            rows += 1;
-            let style = |cell: &Cell| match cell.glyph {
-                ' ' => (INK, cell.paper),
-                '█' => (INK, cell.ink),
-                _ => (cell.ink, cell.paper),
-            };
-            for run in row.chunk_by(|a, b| style(a) == style(b)) {
-                match style(&run[0]) {
-                    (INK, INK) => {}
-                    (INK, _) => flat += 1,
-                    _ => drawn += 1,
+        let changed =
+            |y: &usize| self.previous.cells[y * w..(y + 1) * w] != before[y * w..(y + 1) * w];
+        let rows = 0..frame.h as usize;
+        let Some(first) = rows.clone().find(changed) else {
+            return [0; 4];
+        };
+        let last = rows.rev().find(changed).unwrap_or(first);
+        // Terminal.app repaints every row from the first change to the last, and
+        // its buffers take in the changes of the frame before as well.
+        let span = first.min(self.span.0)..last.max(self.span.1) + 1;
+        self.span = (first, last);
+        let (mut runs, mut painted) = (0, 0);
+        for row in self.previous.cells[span.start * w..span.end * w].chunks(w) {
+            let mut brush = (INK, INK);
+            for run in row.chunk_by(|a, b| (a.ink, a.paper) == (b.ink, b.paper)) {
+                runs += 1;
+                let style = (run[0].ink, run[0].paper);
+                let blank = run[0].paper == INK && run.iter().all(|cell| cell.glyph == ' ');
+                if !blank && style != brush {
+                    painted += 1;
+                    brush = style;
                 }
             }
+            // Glyphs from a fallback font each break the line they are in.
+            painted += row
+                .chunk_by(|a, b| is_fallback(a.glyph) == is_fallback(b.glyph))
+                .filter(|run| is_fallback(run[0].glyph))
+                .count();
         }
-        [self.bytes.len(), rows, flat, drawn]
+        [self.bytes.len(), span.len(), runs, painted]
     }
 
     fn encode(&mut self, frame: &Frame, colors: &Colors) {
@@ -947,6 +1025,10 @@ impl Renderer {
         let h = frame.h as usize;
         let mut target = std::mem::take(&mut self.target);
         self.turn = self.turn.wrapping_add(1);
+        // Anything with contrast, such as a moving edge, goes out at once. Mild
+        // changes travel together in every other frame: terminals repaint all
+        // rows from the first change to the last, so scattering them costs more.
+        let their_turn = !self.patient || self.turn.is_multiple_of(2);
         for y in 0..h {
             let range = y * w..(y + 1) * w;
             let wanted = &frame.cells[range.clone()];
@@ -956,9 +1038,6 @@ impl Renderer {
             if wanted == prev {
                 continue;
             }
-            // Mild changes take turns, a third of the rows in each frame.
-            // Anything with contrast, such as a moving edge, goes out at once.
-            let their_turn = !self.patient || (self.turn + y as u32).is_multiple_of(3);
             let due = wanted.iter().zip(&*prev).any(|(&cell, &old)| {
                 cell != old
                     && if their_turn {
@@ -986,7 +1065,7 @@ impl Renderer {
             }
             let trailing = if end - first > 5 {
                 next.iter()
-                    .rposition(|cell| *cell != BLANK)
+                    .rposition(|cell| cell.glyph != ' ' || cell.paper != INK)
                     .map_or(0, |x| x + 1)
             } else {
                 w
@@ -1051,6 +1130,20 @@ impl Renderer {
             }
         }
     }
+}
+
+fn braille() -> bool {
+    static BRAILLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        env::var("TERM_PROGRAM").is_ok_and(|program| program != "Apple_Terminal")
+    });
+    // Tests draw what Terminal.app would get, wherever they run.
+    !cfg!(test) && *BRAILLE
+}
+
+/// Glyphs the usual macOS terminal fonts have to borrow from another font.
+#[cfg(test)]
+fn is_fallback(glyph: char) -> bool {
+    matches!(glyph, '\u{2800}'..='\u{28ff}' | '✦' | '◈' | '★' | '◆' | '╎')
 }
 
 fn digits(value: usize) -> usize {
@@ -1122,13 +1215,19 @@ fn similar(cell: Cell, old: Cell, same: impl Fn(Ink, Ink) -> bool) -> bool {
     }
 }
 
-/// Choose what a changed row should show. Terminals repaint whole rows and pay
-/// for every change of colour along them, so a cell takes the colour of its
-/// left neighbour, or keeps the one it has, whenever nobody would see it.
+/// Choose what a changed row should show. Terminals pay for every change of
+/// colour along a row, so a cell takes the colour of its left neighbour, or
+/// keeps the one it has, whenever nobody would see it. Spaces carry the colour
+/// of the glyphs around them, which joins a row of dots into a single run.
 fn settle(wanted: &[Cell], shown: &[Cell], colors: &Colors, target: &mut Vec<Cell>) {
     target.clear();
+    let last = wanted
+        .iter()
+        .rposition(|cell| cell.glyph != ' ')
+        .unwrap_or(0);
     let mut left = BLANK;
-    for (&cell, &old) in wanted.iter().zip(shown) {
+    let mut ahead = (0, INK);
+    for (x, (&cell, &old)) in wanted.iter().zip(shown).enumerate() {
         let borrow = |ink: Ink, held: Ink| {
             if ink == INK {
                 return INK;
@@ -1143,7 +1242,7 @@ fn settle(wanted: &[Cell], shown: &[Cell], colors: &Colors, target: &mut Vec<Cel
                 })
         };
         let same_shape = cell.glyph == old.glyph;
-        let cell = visible_cell(
+        let mut cell = visible_cell(
             Cell {
                 glyph: cell.glyph,
                 ink: borrow(cell.ink, if same_shape { old.ink } else { INK }),
@@ -1151,6 +1250,20 @@ fn settle(wanted: &[Cell], shown: &[Cell], colors: &Colors, target: &mut Vec<Cel
             },
             colors,
         );
+        if cell.glyph == ' ' && x < last {
+            if x >= ahead.0 {
+                let gap = wanted[x..].iter().position(|cell| cell.glyph != ' ');
+                let at = x + gap.unwrap_or(0);
+                ahead = (at, colors.key(wanted[at].ink));
+            }
+            // Leave a space alone while it matches either side of the gap.
+            let held = old.glyph == ' ' && old.paper == cell.paper;
+            cell.ink = if held && (old.ink == left.ink || old.ink == ahead.1) {
+                old.ink
+            } else {
+                left.ink
+            };
+        }
         if cell != BLANK {
             left = cell;
         }
@@ -1239,7 +1352,20 @@ mod tests {
         frame.put(18, 11, 'b', ink);
         let mut renderer = Renderer::new(35, 15);
         renderer.sync = false;
-        renderer.encode(&frame, &palette(Palette::Amber, ColorMode::Basic));
+        let colors = palette(Palette::Amber, ColorMode::Basic);
+        // The first draw joins both letters into one run, spaces included.
+        renderer.encode(&frame, &colors);
+        assert!(
+            renderer
+                .bytes
+                .windows(18)
+                .any(|bytes| bytes == b"a                b")
+        );
+        // After that only the letters change, and the cursor skips the gap.
+        frame.put(1, 11, 'c', ink);
+        frame.put(18, 11, 'd', ink);
+        renderer.bytes.clear();
+        renderer.encode(&frame, &colors);
         assert!(renderer.bytes.windows(5).any(|bytes| bytes == b"\x1b[16C"));
     }
 
